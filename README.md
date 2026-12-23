@@ -1,0 +1,27 @@
+# XPinCore
+
+v0.0.1 配套 [XPinChargeTest v0.0.1](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.1) 和 [XPinPerfTest v0.0.6](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.6)。
+
+为 XPinPerfTest 和 XPinChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
+
+## 本地开发
+
+同级放置 XPinCore、XPinPerfTest、XPinChargeTest 三个目录。应用的 scripts/build-app.sh 和 scripts/test.sh 通过 link.sh 使用独立的 SwiftPM 构建目录。Xcode 工程引用同级本地包。spm.sh 在混装旧版私有接口的 Command Line Tools 上使用工具链自带的公开接口，不修改系统文件。
+
+- 在公共库运行 ./spm.sh test 检查地址解析和锁冲突。
+- 运行 bash Integration/lan.sh，在本机以两个独立进程通过真实 Bonjour 测试随机标识的并发采集、独占保护、心跳与停止释放。需要本地网络权限，不访问手机。
+- 运行 ./Integration/test.sh。两个独立进程分别链接对应应用的连接代码，以模拟 ADB 和 HDC 轮流验证退出隔离。不会连接手机。
+- 在两个应用分别运行 ./scripts/test.sh 和 ./scripts/build-app.sh --dev。应用版本、更新签名及发布流程各自独立。当前使用同级源码，修改后需分别重建才能生效。
+
+## 所有权与数据边界
+
+- WirelessHistoryStore 在同一用户的 `~/Library/Application Support/XPinCore/wireless-v1.json` 中保存已验证的无线设备。按平台和设备标识去重，持锁合并变更并原子替换文件。配对码、断开状态、活动连接和测试数据不共享。断开只对当前应用生效，忘记设备对两边生效。
+- AndroidLink 和 WirelessPeer 负责重连时的地址选择和身份校验。查找不会批量连接，历史重连不会重启手机调试服务。LinkPicker、HistoryCard 和连接按钮由两个应用共用。
+- 每个 WirelessADBServer 只持有自身实例创建的进程与私有套接字。默认 ADB 服务先检查版本，避免不兼容的客户端重启共用服务。
+- CapturePresence 通过 Bonjour 的 _xpin-cap._udp 在 local. 域内发布每次采集的随机会话标识、带会话盐的设备标识摘要、测试类型、协议版本和心跳序号。只做状态发现，不接受远程操作。每 5 秒更新，接收端按本地时钟在 18 秒后清除失联状态。采集停止或暂停时撤下服务。发现结果未经身份认证，不能用作授权或跨机强一致锁。未收到消息不代表一定空闲。
+- DeviceLease 独占操作先读取局域网状态快照。启动头两秒、检测明确不可用或匹配到其他采集时，不重启手机调试服务或移除 HDC 通道。并行读取无需等待状态检测。
+- DeviceLease 使用当前用户目录内的文件锁，按设备身份和无线主机区分。多个读者可以共存，切换调试模式、移除自建 HDC 通道需要独占访问。对方使用时保留 HDC 通道，不追踪或强制结束其他进程。进程退出时系统释放锁，锁文件不保存设备标识明文。旧版及第三方应用不参与本协议。
+- 应用自行注入 UpdateConfiguration。各自持有公钥、仓库地址、镜像策略、更新目录、独立安装助手及应用标识校验。请勿在公共库加入私钥。
+- 共享外观、按钮和状态切换效果。采样时钟、逐帧计算、充电判定、会话数据库和导出均归对应应用管理。
+
+代码提取自 XPinPerfTest 和 XPinChargeTest。许可证见 LICENSE（GPL-3.0-only）。
