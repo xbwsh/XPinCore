@@ -33,12 +33,21 @@ public actor SharedADBCheck {
         return value
     }
 
-    public func validate(_ executable: URL) async throws {
+    private var closed = false
+    public func close() { closed = true }
+
+    @discardableResult
+    public func validate(_ executable: URL, discovery: DebugDiscovery = .explicit) async throws -> Bool {
+        guard !closed else { throw CancellationError() }
         let port = try Self.localPort(ProcessInfo.processInfo.environment)
-        if clientVersion == nil { clientVersion = try await Self.protocolVersion(executable) }
         // Keep blocking socket I/O off the main actor and the sampling executor.
+        if clientVersion == nil { clientVersion = try await Self.protocolVersion(executable) }
         let server = try await Task.detached(priority: .utility) { try Self.readVersion(port: port) }.value
+        if server == nil && !discovery.allowsStart(.adb) { return false }
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
         try Self.check(server: server, client: clientVersion)
+        return true
     }
 
     public static func check(server: Int?, client: Int?) throws {

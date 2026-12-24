@@ -112,11 +112,20 @@ public struct ConnectionDiagnostics: Sendable {
         output.split(separator: "\n").first(where: { $0.first == "p" }).flatMap { Int32($0.dropFirst()) }
     }
 
-    private static func listener(_ port: UInt16) async -> (name: String, detail: String)? {
+    private static func listenerInfo(_ port: UInt16) async -> (name: String, pid: Int32)? {
         guard let output = try? await Subprocess.run(URL(fileURLWithPath: "/usr/sbin/lsof"),
                 ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], timeout: 2),
               let pid = listenerPID(output), pid > 0 else { return nil }
         let name = output.split(separator: "\n").first(where: { $0.first == "c" }).map { String($0.dropFirst()) } ?? ""
+        return (name, pid)
+    }
+
+    static func listenerName(_ port: UInt16) async -> String? {
+        await listenerInfo(port)?.name
+    }
+
+    private static func listener(_ port: UInt16) async -> (name: String, detail: String)? {
+        guard let (name, pid) = await listenerInfo(port) else { return nil }
         let path = try? await Subprocess.run(URL(fileURLWithPath: "/bin/ps"),
                                              ["-p", String(pid), "-o", "comm="], timeout: 1)
         return (name, "\(name) · PID \(pid)  " + (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
@@ -193,7 +202,10 @@ public struct ConnectionDiagnostics: Sendable {
                     func number(_ key: String) -> Int? {
                         IORegistryEntryCreateCFProperty(child, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int
                     }
-                    if number("bInterfaceClass") == 255 && number("bInterfaceSubClass") == 66 && number("bInterfaceProtocol") == 1 {
+                    if [DebugDiscovery.Host.adb, .hdc].contains(where: {
+                        DebugDiscovery.matches($0, type: number("bInterfaceClass"), subclass: number("bInterfaceSubClass"),
+                                               protocolID: number("bInterfaceProtocol"))
+                    }) {
                         likely = true
                     }
                 }

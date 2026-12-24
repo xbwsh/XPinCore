@@ -1,8 +1,12 @@
 # XPinCore
 
-v0.0.5 配套 [XPinChargeTest v0.0.6](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.6) 和 [XPinPerfTest v0.0.11](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.11)。
+v0.0.6 配套 [XPinChargeTest v0.0.7](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) 和 [XPinPerfTest v0.0.12](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.12)。
 
 为 XPinPerfTest 和 XPinChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
+
+## 后台测试和设备发现
+
+CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理。DebugDiscovery 根据本机 USB 调试接口及已有服务决定是否启动 ADB 或 HDC。DiscoveryTasks 在退出前取消当前应用的扫描，保留共享服务。
 
 ## 本地开发
 
