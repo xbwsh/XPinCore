@@ -37,7 +37,8 @@ struct VersionInfo: Sendable {
 
 private typealias VersionState<T> = SwiftUI.State<T>
 
-public struct VersionInfoButton: View {
+public struct SidebarSettings: View {
+    @AppStorage("appAppearance") private var appearance = XPinAppearance.system
     private let info = VersionInfo.current
     private let checking: Bool
     private let check: () -> Void
@@ -54,18 +55,24 @@ public struct VersionInfoButton: View {
             copied = false
             presented = true
         } label: {
-            Text("v\(info.appVersion)").font(.caption.monospacedDigit()).fixedSize()
-                .foregroundStyle(XPin.muted).frame(height: 24).contentShape(Rectangle())
+            Label("设置", systemImage: "gearshape").font(.caption).foregroundStyle(XPin.muted)
+                .frame(height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("查看应用和 XPinCore 版本")
+        .help("外观、应用和 XPinCore 版本")
         .popover(isPresented: $presented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("版本信息").font(.headline)
+                    Text("设置").font(.headline)
                     Spacer()
                     Text(info.name).font(.callout).foregroundStyle(XPin.muted)
                 }
+                Picker("外观", selection: $appearance) {
+                    ForEach(XPinAppearance.allCases) { mode in
+                        Label(mode.label, systemImage: mode.icon).tag(mode)
+                    }
+                }.tint(XPin.brand)
+                Divider()
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 9) {
                     detail("应用版本", "v" + info.appVersion)
                     detail("XPinCore", info.coreVersion)
@@ -85,7 +92,7 @@ public struct VersionInfoButton: View {
                     Button("检查更新") {
                         presented = false
                         check()
-                    }.disabled(checking).buttonStyle(.borderedProminent).tint(XPin.brand)
+                    }.disabled(checking).xpinPrimaryAction()
                 }
             }
             .padding(18).frame(width: 318)

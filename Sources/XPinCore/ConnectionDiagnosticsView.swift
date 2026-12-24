@@ -14,11 +14,14 @@ public struct ConnectionDiagnosticsButton: View {
 
     public var body: some View {
         Button { presented = true } label: {
-            Label(empty ? "未找到设备？点击诊断" : "设备连接诊断", systemImage: "stethoscope")
-                .font(.callout).foregroundStyle(empty ? XPin.warning : XPin.brand)
-                .frame(maxWidth: .infinity).frame(height: 30).contentShape(Rectangle())
+            Label("诊断", systemImage: "stethoscope")
+                .font(.caption).foregroundStyle(XPin.muted)
+                .frame(height: 24).fixedSize()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("设备连接诊断")
+        .help(empty ? "未找到设备，点击检查连接" : "设备连接诊断")
         .sheet(isPresented: $presented) { DiagnosticsPanel(snapshot: snapshot) }
     }
 }
@@ -86,7 +89,7 @@ private struct DiagnosticsPanel: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(22).frame(width: 580, height: 548).background(XPin.background)
+        .padding(22).frame(width: 580, height: 548).xpinPanelSurface(fallback: XPin.background)
         .task(id: generation) {
             let result = await snapshot().run()
             guard !Task.isCancelled else { return }

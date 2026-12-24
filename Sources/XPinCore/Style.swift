@@ -54,9 +54,28 @@ public enum XPin {
     public static let line = Color.primary.opacity(0.105)
 }
 
-public struct XPinButton: ButtonStyle {
+public struct XPinButton: PrimitiveButtonStyle {
     public init(fill: Color? = nil) { self.fill = fill }
     var fill: Color? = nil
+    @Environment(\.xpinGlass) private var glass
+
+    @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
+        if #available(macOS 26, *), glass {
+            if let fill {
+                Button(configuration).buttonStyle(.glassProminent).tint(fill)
+                    .controlSize(.large).lineLimit(1)
+            } else {
+                Button(configuration).buttonStyle(.glass).tint(nil as Color?)
+                    .controlSize(.large).lineLimit(1)
+            }
+        } else {
+            Button(configuration).buttonStyle(SolidButton(fill: fill))
+        }
+    }
+}
+
+private struct SolidButton: ButtonStyle {
+    let fill: Color?
     @Environment(\.isEnabled) private var enabled
 
     public func makeBody(configuration: Configuration) -> some View {

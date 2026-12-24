@@ -10,6 +10,7 @@ public protocol LinkDevice {
     var state: String { get }
     var name: String { get }
     var isWireless: Bool { get }
+    var transport: String? { get }
     var hardwareSerial: String? { get }
 }
 
@@ -20,12 +21,14 @@ public enum DevicePlatform: String, CaseIterable, Identifiable, Codable, Sendabl
     public var id: Self { self }
 }
 
-/// Only verified Wi-Fi transports are remembered. Never store a pairing code.
+public extension LinkDevice { var transport: String? { nil } }
+
+/// The v1 format remains readable. An empty address means USB only, never a dial target.
 public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
     public let platform: DevicePlatform
     public let serial: String
     public let name: String
-    public let address: String
+    public fileprivate(set) var address: String
     public var paused = false
 
     public var id: String { platform.rawValue + "/" + serial }
@@ -41,6 +44,24 @@ public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
             guard let hardware = device.hardwareSerial, !hardware.isEmpty else { return nil }
             serial = hardware
         }
+    }
+
+    private init(usb device: some LinkDevice, serial: String) {
+        platform = device.platform
+        self.serial = serial
+        name = device.name
+        address = ""
+    }
+
+    // Keep the Wi-Fi initializer strict for callers that authorize wireless sampling.
+    public static func verified(_ device: some LinkDevice) -> Self? {
+        guard device.state == "device", !device.id.isEmpty else { return nil }
+        let serial = device.platform == .iPhone ? device.id : device.hardwareSerial
+        guard let serial, !serial.isEmpty, serial.lowercased() != "unknown",
+              !serial.contains(where: { $0.isWhitespace }) else { return nil }
+        if device.isWireless { return Self(device) }
+        guard device.transport == "USB" else { return nil }
+        return Self(usb: device, serial: serial)
     }
 
     // Only accept the recorded LAN endpoint or a service advertising the same serial.
@@ -71,16 +92,49 @@ public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+public enum HistoryAction: String, Sendable {
+    case connect = "连接", reconnect = "重连", find = "查找", rediscover = "重新查找"
+    case check = "检测", recheck = "重新检测", guide = "查看指引", busy = "请稍候"
+
+    public var requestsConnection: Bool { self == .connect || self == .reconnect }
+}
+
 public enum LinkAvailability: String, Sendable {
+    case usbRequired = "需要 USB 连接"
     case usbReady = "可通过 USB 找回"
     case checking = "检测中"
-    case reachable = "可尝试重连"
+    case reachable = "可尝试连接"
     case unavailable = "暂不可达"
     case unknown = "未发现"
-    case changed = "地址已变更"
+    case waiting = "等待设备上线"
+    case authorization = "等待授权"
+    case changed = "地址可能已变更"
     case detached = "已断开"
-    case failed = "重连失败"
-    case connecting = "重连中"
+    case failed = "连接失败"
+    case connecting = "连接中"
+
+    public var action: HistoryAction {
+        switch self {
+        case .usbRequired: .check
+        case .usbReady, .reachable: .connect
+        case .unavailable, .failed: .recheck
+        case .unknown, .waiting: .find
+        case .authorization: .guide
+        case .changed: .rediscover
+        case .detached: .reconnect
+        case .checking, .connecting: .busy
+        }
+    }
+}
+
+public extension WirelessPeer {
+    var connectionGuide: String {
+        switch platform {
+        case .android: "请解锁手机并确认调试授权。无线连接需在同一局域网开启无线调试，配对失效时请用「手动连接」重新配对。"
+        case .harmonyOS: "请解锁手机并允许 HDC 调试。无线连接需开启无线调试，地址变化时请在「手动连接」输入手机当前显示的地址和端口。"
+        case .iPhone: "请解锁 iPhone，确认与 Mac 在同一局域网。若仍未发现，请用 USB 连接并信任此电脑，在访达中启用通过 Wi-Fi 显示此 iPhone。"
+        }
+    }
 }
 
 /// A short TCP handshake to a previously recorded endpoint, without a debug command.
@@ -126,6 +180,99 @@ extension WirelessPeer {
     }
 }
 
+/// Track verified connection transitions, not polling frequency. A second client
+/// can forget a phone or update its address without a passive scan undoing it.
+public struct ConnectionHistory {
+    private var observed: [String: String] = [:]
+    public init() {}
+
+    public mutating func arrivals(_ connected: [some LinkDevice],
+                                  incomplete: Set<DevicePlatform> = []) -> [WirelessPeer] {
+        let peers = connected.compactMap { WirelessPeer.verified($0) }
+        let wireless = Set(peers.filter { !$0.address.isEmpty }.map(\.id))
+        var current: [String: String] = [:]
+        var added: [WirelessPeer] = []
+        for peer in peers {
+            if peer.address.isEmpty && wireless.contains(peer.id) { continue }
+            guard current[peer.id] == nil else { continue }
+            current[peer.id] = peer.address
+            if observed[peer.id] != peer.address && (observed[peer.id] == nil || !peer.address.isEmpty) {
+                added.append(peer)
+            }
+        }
+        for (id, address) in observed where current[id] == nil &&
+            incomplete.contains(where: { id.hasPrefix($0.rawValue + "/") }) {
+            current[id] = address
+        }
+        observed = current
+        return added
+    }
+
+    public static func offline(_ history: [WirelessPeer], connected: [some LinkDevice]) -> [WirelessPeer] {
+        let ids = Set(connected.compactMap { WirelessPeer.verified($0)?.id })
+        return history.filter { !ids.contains($0.id) }
+    }
+
+    // Presentation only. A pending transport must not count as an authorized connection.
+    public static func sidebarIdentity(_ device: some LinkDevice) -> String? {
+        let serial: String?
+        if device.platform == .iPhone {
+            serial = device.id.hasPrefix("wifi:") ? String(device.id.dropFirst(5)) : device.id
+        } else {
+            serial = device.hardwareSerial ?? (device.transport == "USB" ? device.id : nil)
+        }
+        guard let serial, !serial.isEmpty, serial.lowercased() != "unknown" else { return nil }
+        return device.platform.rawValue + "/" + serial
+    }
+
+    public static func sidebarPeers(_ history: [WirelessPeer], displayed: [some LinkDevice]) -> [WirelessPeer] {
+        let ids = Set(displayed.compactMap { sidebarIdentity($0) })
+        return history.filter { !ids.contains($0.id) }
+    }
+
+    public static func status(_ peer: WirelessPeer, last: LinkAvailability?, detached: Bool) -> LinkAvailability {
+        if let last, [.connecting, .checking, .authorization, .changed].contains(last) { return last }
+        if peer.address.isEmpty && last != .reachable { return .usbRequired }
+        if last == .unavailable { return .unavailable }
+        if detached || peer.paused { return .detached }
+        if peer.platform == .iPhone { return .waiting }
+        return last ?? .unknown
+    }
+
+    public enum Probe: Equatable {
+        case result(LinkAvailability)
+        case endpoint(String)
+    }
+
+    // A cached address alone cannot establish identity or authorization.
+    public static func probe(_ peer: WirelessPeer, services: String, visible: [some LinkDevice]) -> Probe {
+        if visible.contains(where: {
+            $0.platform == peer.platform && $0.state == "unauthorized" &&
+            ($0.hardwareSerial == peer.serial || (!$0.isWireless && $0.id == peer.serial) ||
+             (peer.platform == .iPhone && $0.id == "wifi:" + peer.serial))
+        }) { return .result(.authorization) }
+        if peer.platform == .iPhone { return .result(.waiting) }
+        guard let address = peer.endpoint(services: services) else { return .result(.unknown) }
+        if visible.contains(where: { $0.isWireless && $0.id == address && WirelessPeer($0)?.id != peer.id }) {
+            return .result(.changed)
+        }
+        return .endpoint(address)
+    }
+
+    public static func merging(_ peers: [WirelessPeer], into rows: [WirelessPeer]) -> [WirelessPeer] {
+        let previous = Dictionary(rows.map { ($0.id, $0.address) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let fresh = peers.compactMap { peer -> WirelessPeer? in
+            guard seen.insert(peer.id).inserted else { return nil }
+            var entry = peer
+            entry.paused = false
+            if entry.address.isEmpty { entry.address = previous[peer.id] ?? "" }
+            return entry
+        }
+        return fresh + rows.filter { !seen.contains($0.id) }
+    }
+}
+
 /// Only endpoint metadata crosses application boundaries. A delta is applied
 /// under a separate, stable lock because atomic writes replace the JSON inode.
 public struct WirelessHistoryStore: Sendable {
@@ -142,15 +289,13 @@ public struct WirelessHistoryStore: Sendable {
                        importOnly: Bool = false) throws -> [WirelessPeer] {
         try edit { rows in
             rows.removeAll { ids.contains($0.id) }
-            var seen = importOnly ? Set(rows.map(\.id)) : Set<String>()
-            let fresh = peers.compactMap { peer -> WirelessPeer? in
-                guard seen.insert(peer.id).inserted else { return nil }
-                var shared = peer
-                shared.paused = false
-                return shared
+            guard !peers.isEmpty else { return }
+            if importOnly {
+                let existing = Set(rows.map(\.id))
+                rows += ConnectionHistory.merging(peers, into: []).filter { !existing.contains($0.id) }
+            } else {
+                rows = ConnectionHistory.merging(peers, into: rows)
             }
-            if importOnly { rows += fresh }
-            else { rows = fresh + rows.filter { !seen.contains($0.id) } }
         }
     }
 

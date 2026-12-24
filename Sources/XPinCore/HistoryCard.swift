@@ -2,59 +2,98 @@ import SwiftUI
 
 private typealias CardState<T> = SwiftUI.State<T>
 
+extension HistoryAction {
+    var presentation: (title: String, icon: String, color: Color) {
+        switch self {
+        case .find, .check, .recheck, .rediscover:
+            ("查找", "magnifyingglass", XPin.muted)
+        case .connect, .reconnect:
+            (rawValue, "link", XPin.brand)
+        case .guide:
+            (rawValue, "exclamationmark.circle", XPin.warning)
+        case .busy:
+            (rawValue, "hourglass", XPin.muted)
+        }
+    }
+}
+
 public struct HistoryCard: View {
     let peer: WirelessPeer
     let status: LinkAvailability
     let blocked: Bool
-    let reconnect: () -> Void
+    let perform: (HistoryAction) -> Void
     let forget: () -> Void
     @CardState private var confirming = false
 
     public init(_ peer: WirelessPeer, status: LinkAvailability, blocked: Bool,
-                reconnect: @escaping () -> Void, forget: @escaping () -> Void) {
+                perform: @escaping (HistoryAction) -> Void, forget: @escaping () -> Void) {
         self.peer = peer
         self.status = status
         self.blocked = blocked
-        self.reconnect = reconnect
+        self.perform = perform
         self.forget = forget
     }
+
+    @CardState private var guiding = false
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(peer.name)
                 .font(.system(size: 13, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 5) {
-                Text(peer.platform.rawValue).foregroundStyle(XPin.muted)
-                if status == .checking || status == .connecting {
-                    ProgressView().controlSize(.mini)
-                }
+                .lineLimit(1).minimumScaleFactor(0.95).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(peer.name)
+            HStack(spacing: 4) {
+                Text(peer.platform.rawValue + " ·").foregroundStyle(XPin.muted).fixedSize()
                 Text(status.rawValue)
+                    .minimumScaleFactor(0.9)
                     .foregroundStyle(status == .reachable || status == .usbReady ? XPin.brand : XPin.muted)
-                    .help(status == .usbReady ? "点击重连将通过 USB 核实手机的 Wi-Fi 地址，不会重启调试服务。" : "仅表示上次检测的调试端口能否访问。暂不可达也可能是换网、休眠或未开启无线调试。")
+                    .help(peer.connectionGuide)
                 Spacer(minLength: 0)
-                Button("重连") { reconnect() }
-                    .buttonStyle(.plain).foregroundStyle(XPin.brand)
-                    .padding(.horizontal, 7).frame(height: 23)
-                    .background(XPin.brand.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                if status.action == .busy {
+                    ProgressView().controlSize(.mini)
+                        .frame(width: 52, height: 23)
+                        .accessibilityLabel(status.rawValue + peer.name)
+                } else {
+                    let action = status.action
+                    let style = action.presentation
+                    Button {
+                        if action == .guide { guiding = true }
+                        else { perform(action) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: style.icon).frame(width: 12)
+                            Text(style.title)
+                        }
+                        .fixedSize().padding(.horizontal, 7).frame(minWidth: 52, minHeight: 23)
+                        .background(style.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(style.color)
                     .disabled(blocked)
-                    .accessibilityLabel("重连\(peer.name)")
+                    .accessibilityLabel(style.title + peer.name)
+                    .help(style.title + " · " + peer.name)
+                }
                 Button { confirming = true } label: {
                     Image(systemName: "trash").frame(width: 20, height: 23)
                 }
                 .buttonStyle(.plain).foregroundStyle(XPin.muted)
-                .disabled(blocked)
+                .disabled(blocked || status.action == .busy)
                 .help("忘记设备").accessibilityLabel("忘记\(peer.name)")
             }
             .font(.system(size: 10, weight: .medium)).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+        .alert("请在手机上确认授权", isPresented: $guiding) {
+            Button("取消", role: .cancel) {}
+            Button("查找") { perform(.recheck) }
+        } message: { Text(peer.connectionGuide) }
         .alert("忘记「\(peer.name)」？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
             Button("忘记设备", role: .destructive) { forget() }
         } message: {
-            Text("从两个应用的历史设备中移除，当前连接不受影响，保留测试记录和系统配对。")
+            Text("从本机两个应用的已知设备中移除，当前连接不受影响，保留测试记录和系统配对。")
         }
     }
 }
@@ -89,53 +128,28 @@ public struct LinkPicker: View {
     }
 
     private var platformPicker: some View {
-        HStack(spacing: 4) {
-            ForEach([DevicePlatform.android, .harmonyOS]) { item in
-                let selected = platform == item
-                Button {
-                    if !selected { platform = item; changed() }
-                } label: {
-                    Text(item.rawValue)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(selected ? XPin.brand : XPin.muted)
-                        .frame(maxWidth: .infinity).frame(height: 32)
-                        .background(selected ? XPin.brand.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
+        HStack {
+            Text("设备平台").foregroundStyle(XPin.muted)
+            Spacer()
+            XPinSegments("设备平台", selection: $platform, options: [.android, .harmonyOS]) { $0.rawValue }
+                .frame(width: 184)
+                .disabled(busy)
+                .onChange(of: platform) { _ in changed() }
         }
-        .padding(4)
-        .background(XPin.background, in: RoundedRectangle(cornerRadius: 10))
-        .disabled(busy)
     }
 
     private var methodPicker: some View {
-        let methods: [LinkMethod] = [.pair, .address]
-        return HStack(spacing: 0) {
-            ForEach(methods, id: \.self) { item in
-                let selected = method == item
-                Button {
-                    method = item
-                    changed()
-                } label: {
-                    Text(item.rawValue)
-                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Color.primary : XPin.muted)
-                        .padding(.bottom, 10)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) {
-                            Capsule().fill(selected ? XPin.brand : .clear).frame(width: 40, height: 2)
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+        HStack {
+            Text("连接方式").foregroundStyle(XPin.muted)
+            Spacer()
+            Picker("连接方式", selection: $method) {
+                Text(LinkMethod.pair.rawValue).tag(LinkMethod.pair)
+                Text(LinkMethod.address.rawValue).tag(LinkMethod.address)
             }
+            .labelsHidden().pickerStyle(.segmented)
+            .disabled(busy)
+            .onChange(of: method) { _ in changed() }
         }
-        .background(alignment: .bottom) { Rectangle().fill(XPin.line).frame(height: 1) }
-        .disabled(busy)
     }
 
     private var harmonyHeader: some View {
@@ -161,9 +175,17 @@ public struct FindDevicesButton: View {
     public var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                if scanning { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.triangle.2.circlepath") }
-                Text(scanning ? "查找中…" : "查找设备")
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .frame(width: 16, height: 16)
+                    .opacity(scanning ? 0 : 1)
+                    .overlay {
+                        if scanning { ProgressView().controlSize(.small) }
+                    }
+                Text("查找设备")
+                    .opacity(scanning ? 0 : 1)
+                    .overlay {
+                        if scanning { Text("查找中…") }
+                    }
             }.frame(maxWidth: .infinity)
         }.buttonStyle(XPinButton()).accessibilityLabel("查找设备")
     }

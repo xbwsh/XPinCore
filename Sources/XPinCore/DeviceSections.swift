@@ -2,29 +2,138 @@ import SwiftUI
 
 private typealias SidebarState<T> = SwiftUI.State<T>
 
-/// Only view state is shared. Clients keep their own transports and capture lifetimes.
-public struct DeviceSections<Online: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
-    private enum Kind { case connected, recording, saved }
-    private let connected, checking, live, saved: [String]
+public struct DeviceCheckIndicator: View {
+    public init() {}
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
+            Text("检测中")
+        }
+        .font(.caption).foregroundStyle(XPin.muted).fixedSize()
+    }
+}
+
+public enum SidebarExport: String, CaseIterable {
+    case pending = "未导出", exported = "已导出", partial = "部分导出"
+    case modified = "待重新导出", unknown = "状态未知", exporting = "导出中"
+}
+
+public struct SidebarRecord<Item>: Identifiable {
+    public let id: UUID
+    let item: Item
+    let date: Date
+    let devices: [String]
+    let status: SidebarExport
+    let keywords: [String]
+
+    public init(_ item: Item, id: UUID, date: Date, devices: [String], status: SidebarExport,
+                keywords: [String] = []) {
+        self.item = item
+        self.id = id
+        self.date = date
+        self.devices = devices
+        self.status = status
+        self.keywords = keywords
+    }
+
+    func matches(query: String, device: String?, status: SidebarExport?) -> Bool {
+        (device == nil || devices.contains { $0 == device }) &&
+        (status == nil || self.status == status) &&
+        (query.isEmpty || (keywords + devices).contains { $0.localizedCaseInsensitiveContains(query) })
+    }
+}
+
+// Each lazy stack element owns exactly one layout slot, including day headings.
+enum RecordLine<Item>: Identifiable {
+    enum ID: Hashable { case day(Date), record(UUID) }
+    case day(Date), record(SidebarRecord<Item>)
+
+    var id: ID {
+        switch self {
+        case .day(let date): .day(date)
+        case .record(let entry): .record(entry.id)
+        }
+    }
+
+    static func grouped(_ records: [SidebarRecord<Item>]) -> [Self] {
+        let calendar = Calendar.current
+        let days = Dictionary(grouping: records) { calendar.startOfDay(for: $0.date) }
+        return days.keys.sorted(by: >).flatMap { day in
+            [Self.day(day)] + days[day, default: []].map(Self.record)
+        }
+    }
+}
+
+private extension View {
+    // Keep selection and hover animations inside the moving row.
+    @ViewBuilder func recordGeometry() -> some View {
+        if #available(macOS 14, *) {
+            geometryGroup()
+                .transition(.asymmetric(insertion: .identity, removal: .modifier(
+                    active: SlideAway(amount: 1), identity: SlideAway(amount: 0)
+                ).animation(.easeIn(duration: 0.16))))
+        } else {
+            transition(.identity)
+        }
+    }
+
+    // Only structural list updates should override the native popover transaction.
+    @ViewBuilder func recordLayout<ID: Equatable>(_ ids: [ID], animateDeletion: Bool) -> some View {
+        if #available(macOS 14, *) {
+            transaction(value: ids) { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = !animateDeletion
+            }
+        } else {
+            self
+        }
+    }
+}
+
+private struct SlideAway: AnimatableModifier {
+    var amount: CGFloat
+    var animatableData: CGFloat {
+        get { amount }
+        set { amount = newValue }
+    }
+    func body(content: Content) -> some View {
+        content.offset(x: -250 * amount).opacity(1 - amount)
+    }
+}
+
+/// The two tabs own presentation state only. Active readers live in the clients.
+public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
+    private let connected, checking, live: Int
+    private let saved: [SidebarRecord<Item>]
     private let peers: [WirelessPeer]
-    private let selection: String?
+    private let selection: UUID?
     private let message: String
+    private let onShowDevices: () -> Void
     private let onlineRows: () -> Online
     private let peerRow: (WirelessPeer) -> Peer
     private let browser: () -> Browser
     private let liveRows: () -> Live
-    private let savedRows: () -> Saved
+    private let savedRow: (Item) -> Saved
     private let tools: () -> Tools
     @Binding private var showHistory: Bool
+    @AppStorage("sidebar.historyExpanded") private var expanded = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SidebarState private var previousCount = 0
+    @SidebarState private var records = false
+    @SidebarState private var query = ""
+    @SidebarState private var showingFilters = false
+    @SidebarState private var device: String?
+    @SidebarState private var status: SidebarExport?
 
-    public init(connected: [String], checking: [String] = [], peers: [WirelessPeer],
-                live: [String], saved: [String], selection: String? = nil, message: String,
-                showHistory: Binding<Bool>,
+    public init(connected: Int, checking: Int, peers: [WirelessPeer], live: Int,
+                saved: [SidebarRecord<Item>], selection: UUID? = nil, message: String,
+                showHistory: Binding<Bool>, onShowDevices: @escaping () -> Void = {},
                 @ViewBuilder online: @escaping () -> Online,
                 @ViewBuilder peer: @escaping (WirelessPeer) -> Peer,
                 @ViewBuilder browser: @escaping () -> Browser,
                 @ViewBuilder monitoring: @escaping () -> Live,
-                @ViewBuilder records: @escaping () -> Saved,
+                @ViewBuilder records: @escaping (Item) -> Saved,
                 @ViewBuilder tools: @escaping () -> Tools) {
         self.connected = connected
         self.checking = checking
@@ -34,160 +143,231 @@ public struct DeviceSections<Online: View, Peer: View, Browser: View, Live: View
         self.selection = selection
         self.message = message
         _showHistory = showHistory
+        self.onShowDevices = onShowDevices
         onlineRows = online
         peerRow = peer
         self.browser = browser
         liveRows = monitoring
-        savedRows = records
+        savedRow = records
         self.tools = tools
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @SidebarState private var contentHeights: [Kind: CGFloat] = [:]
-
-    private var connectionAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.24)
-    }
-
     public var body: some View {
-        GeometryReader { geometry in
-            let peerHeight = peers.isEmpty ? CGFloat.zero : min(height(min(5, peers.count)), max(60, geometry.size.height * 0.19))
-            // The headings stay visible even with a large lab of phones.
-            // Leave at least one full row in each list at the minimum height.
-            let hasSaved = !saved.isEmpty
-            let compact = !peers.isEmpty && geometry.size.height < 600
-            let spacing: CGFloat = compact ? 10 : 16
-            let inset: CGFloat = compact ? 14 : 24
-            let sections: CGFloat = hasSaved ? 4 : 3
-            let headings = sections * 26 + (sections - 1) * (2 * spacing + 1)
-            let rowSpace = max(174, geometry.size.height - inset * 2 - headings - peerHeight)
-            let savedHeight = hasSaved ? min(max(height(saved.count), contentHeights[.saved] ?? 0), rowSpace * 0.25) : 0
-            let remaining = rowSpace - savedHeight
-            let connectedHeight = height(connected.count + checking.count)
-                + (checking.isEmpty ? 0 : 26)
-                + (message.isEmpty ? 0 : 38)
-            let liveHeight = max(height(live.count), contentHeights[.recording] ?? 0)
-            let first = min(max(connectedHeight, contentHeights[.connected] ?? 0), remaining - min(liveHeight, remaining * 0.48))
-            VStack(alignment: .leading, spacing: spacing) {
-                group("已连接", connected, type: .connected, height: first,
-                      empty: "暂无已连接设备")
-                Divider().padding(.horizontal, 8)
-                historySection(peers, height: peerHeight)
-                Divider().padding(.horizontal, 8)
-                group("监控中", live, type: .recording,
-                      height: min(liveHeight, remaining - first), empty: "暂无监控任务")
-                if hasSaved {
-                    Divider().padding(.horizontal, 8)
-                    group("测试记录", saved, type: .saved, height: max(savedHeight, rowSpace - first - liveHeight))
-                        .sidebarTransition()
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, inset)
-            // Key transitions to membership, not polling, hover, or live samples.
-            .animation(connectionAnimation, value: connected)
-            .animation(connectionAnimation, value: checking)
-            .animation(connectionAnimation, value: peers.prefix(5).map(\.id))
-            .animation(connectionAnimation, value: live)
-            .animation(connectionAnimation, value: saved)
-            .animation(connectionAnimation, value: message.isEmpty)
-            .animation(connectionAnimation, value: first)
-        }
-    }
+        VStack(spacing: 12) {
+            SidebarTabs(records: $records, count: saved.count)
+                .padding(.horizontal, 2)
 
-    private func historySection(_ peers: [WirelessPeer], height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Text("历史设备").font(.system(size: 13, weight: .semibold))
-                Text("\(peers.count)").font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 6).frame(height: 17)
-                    .background(Color.primary.opacity(0.065), in: Capsule())
-                Spacer(minLength: 2)
-                Button("查看全部") { showHistory = true }
-                    .buttonStyle(.plain).font(.caption).foregroundStyle(XPin.brand)
-                    .popover(isPresented: $showHistory) { browser() }
-            }
-            .foregroundStyle(XPin.muted)
-            .padding(.horizontal, 9)
-            if !peers.isEmpty {
-                ScrollView {
-                    VStack(spacing: 5) {
-                        ForEach(Array(peers.prefix(5))) { peer in
-                            peerRow(peer)
-                                .sidebarTransition()
+            ZStack(alignment: .top) {
+                if records {
+                    VStack(spacing: 12) {
+                        if live > 0 {
+                            Button { records = false } label: {
+                                HStack {
+                                    Image(systemName: "waveform")
+                                    Text("\(live) 台设备正在采集")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                }
+                                .font(.caption.weight(.medium)).foregroundStyle(XPin.brand)
+                                .padding(9).background(XPin.brand.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                            }.buttonStyle(.plain).help("返回设备查看采集任务")
                         }
+                        recordList
                     }
+                    .transition(.opacity)
+                } else {
+                    VStack(spacing: 12) {
+                        if #available(macOS 26, *) {
+                            GlassEffectContainer(spacing: 4) { tools() }
+                        } else {
+                            tools()
+                        }
+                        deviceList
+                    }
+                    .transition(.opacity)
                 }
-                .scrollIndicators(.never, axes: .vertical)
-                .frame(height: height)
-                .sidebarTransition()
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: records)
+        }
+        .onChange(of: records) { if !$0 { onShowDevices() } }
+        .onChange(of: saved.isEmpty) { empty in
+            if empty { query = ""; device = nil; status = nil }
+        }
+        .padding(.horizontal, 10).padding(.bottom, 8)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func heading(_ title: String, _ count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            Text("\(count)").font(.caption.weight(.medium)).monospacedDigit()
+                .padding(.horizontal, 6).frame(height: 17)
+                .background(Color.primary.opacity(0.065), in: Capsule())
         }
     }
 
-    private func height(_ count: Int) -> CGFloat {
-        count == 0 ? 32 : CGFloat(count) * 63 - 5
+    private var deviceList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                if live > 0 {
+                    heading("监控中", live).foregroundStyle(XPin.brand).padding(.horizontal, 9)
+                    liveRows()
+                    Divider().padding(8)
+                }
+                heading(checking > 0 ? "当前设备" : "已连接", connected + checking)
+                    .foregroundStyle(XPin.muted).padding(.horizontal, 9)
+                onlineRows()
+                if connected == 0 && checking == 0 {
+                    Text("点击「查找设备」或「手动连接」。")
+                        .font(.callout).foregroundStyle(XPin.muted)
+                        .lineLimit(1).minimumScaleFactor(0.9).padding(9)
+                        .help(message).accessibilityHint(message)
+                } else if !message.isEmpty {
+                    Text(message)
+                        .font(.callout).foregroundStyle(XPin.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(9)
+                }
+                Divider().padding(8)
+                HStack {
+                    Button { expanded.toggle() } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.caption.weight(.semibold)).frame(width: 12)
+                            heading("已知设备", peers.count)
+                        }
+                    }.foregroundStyle(XPin.muted).accessibilityValue(expanded ? "已展开" : "已折叠")
+                    Spacer()
+                    Button("查看全部") { showHistory = true }
+                        .font(.caption).foregroundStyle(XPin.brand)
+                        .popover(isPresented: $showHistory) { browser() }
+                }
+                .buttonStyle(.plain).padding(.horizontal, 9)
+                if expanded {
+                    ForEach(Array(peers.prefix(5))) { peerRow($0) }
+                }
+            }.padding(.vertical, 5).padding(.horizontal, 1)
+        }.scrollIndicators(.never)
     }
 
-    private func group(_ title: String, _ monitors: [String], type: Kind,
-                       height: CGFloat, empty: String = "") -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 7) {
-                Text(title).font(.system(size: 13, weight: .semibold))
-                Text("\(monitors.count)").font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 6).frame(height: 17)
-                    .background(Color.primary.opacity(0.065), in: Capsule())
+    private var filterSummary: String {
+        (device ?? "全部设备") + " · " + (status?.rawValue ?? "全部状态")
+    }
+
+    private func filters(names: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("筛选记录").font(.headline)
                 Spacer()
-                if type == .connected {
-                    tools()
+                Button("重置") { device = nil; status = nil }
+                    .buttonStyle(.plain).foregroundStyle(XPin.brand)
+                    .disabled(device == nil && status == nil)
+            }
+            LabeledContent("设备") {
+                Picker("设备", selection: $device) {
+                    Text("全部设备").tag(String?.none)
+                    ForEach(names, id: \.self) { Text($0).tag(Optional($0)) }
+                }.xpinFilterMenu(device ?? "全部设备")
+            }
+            LabeledContent("导出状态") {
+                Picker("导出状态", selection: $status) {
+                    Text("全部状态").tag(SidebarExport?.none)
+                    ForEach(SidebarExport.allCases.filter { state in saved.contains { $0.status == state } || status == state }, id: \.self) {
+                        Text($0.rawValue).tag(Optional($0))
+                    }
+                }.xpinFilterMenu(status?.rawValue ?? "全部状态")
+            }
+        }
+        .labelsHidden().padding(16).frame(width: 288).xpinPanelSurface()
+    }
+
+    private var recordList: some View {
+        let names = Set(saved.flatMap(\.devices)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = saved.filter { $0.matches(query: text, device: device, status: status) }
+        let lines = RecordLine.grouped(filtered)
+        let deleting = previousCount == saved.count + 1
+        let animateDeletion: Bool
+        if #available(macOS 14, *) {
+            animateDeletion = deleting && !reduceMotion
+        } else {
+            animateDeletion = false
+        }
+        let closeGap = Animation.easeInOut(duration: 0.20).delay(0.16)
+        return VStack(spacing: 10) {
+            HStack(spacing: 6) {
+                let apps = saved.contains { !$0.keywords.isEmpty }
+                XPinSearchField(apps ? "搜索应用或设备" : "搜索设备", text: $query)
+                    .help(apps ? "搜索应用、包名或设备" : "搜索设备")
+                let active = device != nil || status != nil
+                Button { showingFilters.toggle() } label: {
+                    Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 18)).foregroundStyle(active ? XPin.brand : XPin.muted)
+                        .frame(width: 30, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("筛选记录")
+                .accessibilityValue(filterSummary)
+                .help("筛选记录 · " + filterSummary)
+                .popover(isPresented: $showingFilters, arrowEdge: .trailing) {
+                    filters(names: names)
                 }
             }
-            .foregroundStyle(type == .recording && !monitors.isEmpty ? XPin.brand : XPin.muted)
-            .padding(.horizontal, 9)
-
+            .onChange(of: names) { list in
+                if let device, !list.contains(device) { self.device = nil }
+            }
             ScrollViewReader { reader in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 5) {
-                        if monitors.isEmpty && (type != .connected || checking.isEmpty) {
-                            Text(empty)
-                                .font(.system(size: 12)).foregroundStyle(XPin.muted.opacity(0.78))
-                                .padding(.horizontal, 9).frame(height: 32)
-                        }
-                        switch type {
-                        case .connected:
-                            onlineRows()
-                            if !message.isEmpty {
-                                Text(message).font(.caption).foregroundStyle(XPin.muted)
-                                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 9)
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if filtered.isEmpty {
+                            Text(saved.isEmpty ? "暂无测试记录" : "没有匹配的记录")
+                                .font(.callout).foregroundStyle(XPin.muted)
+                                .frame(maxWidth: .infinity).padding(.top, 24)
+                            if !saved.isEmpty {
+                                Button("清除筛选") { query = ""; device = nil; status = nil }
+                                    .buttonStyle(.plain).foregroundStyle(XPin.brand)
+                                    .frame(maxWidth: .infinity).padding(.top, 5)
                             }
-                        case .recording: liveRows()
-                        case .saved: savedRows()
+                        }
+                        ForEach(lines) { line in
+                            VStack(alignment: .leading, spacing: 0) {
+                                switch line {
+                                case .day(let day):
+                                    HStack(spacing: 8) {
+                                        Text(dayLabel(day)).font(.caption.weight(.semibold)).foregroundStyle(XPin.muted)
+                                        Rectangle().fill(XPin.line).frame(height: 1)
+                                    }
+                                    .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 3)
+                                case .record(let entry):
+                                    savedRow(entry.item)
+                                }
+                            }
+                            .recordGeometry()
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background {
-                        GeometryReader { content in
-                            Color.clear
-                                .onAppear { contentHeights[type] = content.size.height }
-                                .onChange(of: content.size.height) { contentHeights[type] = $0 }
-                        }
-                    }
+                    .animation(animateDeletion ? closeGap : nil, value: saved.count)
+                    .padding(.horizontal, 1).padding(.bottom, 5)
                 }
-                .scrollIndicators(type == .saved ? .never : .automatic, axes: .vertical)
-                .frame(height: height)
+                .scrollIndicators(.never)
+                .recordLayout(lines.map(\.id), animateDeletion: animateDeletion)
                 .onAppear {
-                    if let id = selection { reader.scrollTo(id) }
+                    previousCount = saved.count
+                    if let selection { reader.scrollTo(RecordLine<Item>.ID.record(selection)) }
                 }
+                .onChange(of: saved.count) { previousCount = $0 }
                 .onChange(of: selection) { id in
-                    if let id { reader.scrollTo(id) }
-                }
-                .onChange(of: monitors) { _ in
-                    if let id = selection { reader.scrollTo(id) }
+                    if !deleting, let id, filtered.contains(where: { $0.id == id }) {
+                        reader.scrollTo(RecordLine<Item>.ID.record(id))
+                    }
                 }
             }
         }
     }
 
+    private func dayLabel(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) { return "今天" }
+        if Calendar.current.isDateInYesterday(date) { return "昨天" }
+        return date.formatted(.dateTime.year().month().day())
+    }
 }
 private struct SidebarHighlight: ViewModifier {
     let selected: Bool
@@ -227,8 +407,8 @@ public struct DeviceHistorySearch<Row: View>: View {
     public var body: some View {
         let matches = peers.filter { $0.matches(query.trimmingCharacters(in: .whitespaces)) }
         VStack(alignment: .leading, spacing: 12) {
-            Text("历史设备 · \(matches.count)").font(.headline)
-            TextField("搜索设备名称、平台或地址", text: $query)
+            Text("已知设备 · \(matches.count)").font(.headline)
+            XPinSearchField("搜索设备名称、平台或地址", text: $query)
             ScrollView {
                 LazyVStack(spacing: 5) {
                     if matches.isEmpty { Text("暂无匹配的离线设备").foregroundStyle(XPin.muted) }
