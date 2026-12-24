@@ -9,6 +9,11 @@ public actor WirelessADBServer {
         let id: UUID
         let directory: URL
         let process: Process
+        var listener: ino_t?
+        func removeDirectory() {
+            _ = chmod(directory.path, 0o700)
+            try? FileManager.default.removeItem(at: directory)
+        }
         var socket: String { directory.appendingPathComponent("adb").path }
         var arguments: [String] { ["-L", "localfilesystem:" + socket] }
     }
@@ -28,7 +33,7 @@ public actor WirelessADBServer {
     deinit {
         if let session {
             if session.process.isRunning { session.process.terminate() }
-            try? FileManager.default.removeItem(at: session.directory)
+            session.removeDirectory()
         }
     }
 
@@ -46,15 +51,16 @@ public actor WirelessADBServer {
     }()
 
     public var runningID: UUID? {
-        guard let session, session.process.isRunning,
-              FileManager.default.fileExists(atPath: session.socket) else { return nil }
+        var info = stat()
+        guard let session, session.process.isRunning, let listener = session.listener,
+              lstat(session.socket, &info) == 0, info.st_ino == listener else { return nil }
         return session.id
     }
 
     public func start() async throws -> UUID {
         guard !closed, stopping == nil else { throw CancellationError() }
         if let session, !session.process.isRunning {
-            try? FileManager.default.removeItem(at: session.directory)
+            session.removeDirectory()
             self.session = nil
         }
         if session == nil {
@@ -81,12 +87,32 @@ public actor WirelessADBServer {
         guard let server = session else { throw CancellationError() }
         for _ in 0..<120 {
             guard session?.id == server.id else { throw CancellationError() }
+            // adb clients can try to unlink and rebind a temporarily busy
+            // listener. Seal only our own socket directory until teardown.
+            var info = stat()
+            if session?.listener == nil, server.process.isRunning, lstat(server.socket, &info) == 0 {
+                if (info.st_mode & S_IFMT) == S_IFSOCK, chmod(server.directory.path, 0o500) != 0 {
+                    break
+                }
+                session?.listener = info.st_ino
+            }
             if runningID == server.id { return server.id }
             if !server.process.isRunning { break }
             try await Task.sleep(for: .milliseconds(25))
         }
         if session?.id == server.id { await stop() }
         throw CommandError.failed("无法启动 \(application) 的独立无线 ADB 服务，请检查 ADB 版本。")
+    }
+
+    private var recovering = Set<String>()
+
+    /// Never start, restart, pair, disconnect, or touch the default server.
+    /// A connect response is not evidence of identity. Wait for a fresh scan.
+    public func retry(_ link: WirelessRecovery) async {
+        guard runningID == link.session, !Task.isCancelled,
+              recovering.insert(link.address).inserted else { return }
+        defer { recovering.remove(link.address) }
+        _ = try? await run(on: link.session, ["connect", link.address], timeout: 2, input: nil)
     }
 
     public func run(on id: UUID, _ arguments: [String], timeout: Double, input: URL?) async throws -> String {
@@ -99,11 +125,13 @@ public actor WirelessADBServer {
         }
         clients[request] = client
         defer { clients.removeValue(forKey: request) }
-        return try await withTaskCancellationHandler {
+        let output = try await withTaskCancellationHandler {
             try await client.value
         } onCancel: {
             client.cancel()
         }
+        guard runningID == id else { throw CancellationError() }
+        return output
     }
 
     public func stop(permanently: Bool = false) async {
@@ -121,7 +149,7 @@ public actor WirelessADBServer {
             if process.isRunning { process.terminate() }
             for _ in 0..<40 where process.isRunning { try? await Task.sleep(for: .milliseconds(25)) }
             if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-            try? FileManager.default.removeItem(at: server.directory)
+            server.removeDirectory()
         }
         stopping = cleanup
         await cleanup.value

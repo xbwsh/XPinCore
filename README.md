@@ -1,6 +1,6 @@
 # XPinCore
 
-v0.0.3 配套 [XPinChargeTest v0.0.3](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.3) 和 [XPinPerfTest v0.0.8](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.8)。
+v0.0.4 配套 [XPinChargeTest v0.0.5](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.5) 和 [XPinPerfTest v0.0.10](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.10)。
 
 为 XPinPerfTest 和 XPinChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
 

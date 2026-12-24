@@ -118,6 +118,7 @@ public struct DeviceSections<Online: View, Peer: View, Browser: View, Live: View
                         }
                     }
                 }
+                .scrollIndicators(.never, axes: .vertical)
                 .frame(height: height)
                 .sidebarTransition()
             }
@@ -172,6 +173,7 @@ public struct DeviceSections<Online: View, Peer: View, Browser: View, Live: View
                         }
                     }
                 }
+                .scrollIndicators(type == .saved ? .never : .automatic, axes: .vertical)
                 .frame(height: height)
                 .onAppear {
                     if let id = selection { reader.scrollTo(id) }

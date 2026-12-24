@@ -91,3 +91,24 @@ private struct PeerFixture: LinkDevice {
     directory.update(visible: [], now: 21)
     #expect(directory.entries.isEmpty)
 }
+
+@Test func privateRecoveryRequiresVerifiedIdentity() throws {
+    let id = UUID()
+    var phone = PeerFixture(id: "192.0.2.3:5555")
+    let link = try #require(WirelessRecovery(phone, session: id, transport: 4))
+    #expect(WirelessRecovery(phone, session: nil, transport: 4) == nil)
+    #expect(link.accepts(phone, session: id, transport: 7))
+    #expect(!link.accepts(phone, session: UUID(), transport: 7))
+    #expect(!link.accepts(phone, session: nil, transport: 7))
+    #expect(!link.accepts(phone, session: id, transport: nil))
+    #expect(!link.shouldRetry(misses: 1, visible: [phone]))
+    #expect((1...6).filter { link.shouldRetry(misses: $0, visible: [PeerFixture]()) } == [1, 3])
+    phone.hardwareSerial = "replacement"
+    #expect(!link.accepts(phone, session: id, transport: 7))
+    phone.hardwareSerial = nil
+    #expect(!link.accepts(phone, session: id, transport: 7))
+    #expect(WirelessRecovery(phone, session: id, transport: 4) == nil)
+    phone.isWireless = false
+    phone.hardwareSerial = "one"
+    #expect(WirelessRecovery(phone, session: id, transport: 4) == nil)
+}
