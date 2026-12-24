@@ -1,0 +1,101 @@
+import AppKit
+import SwiftUI
+
+struct VersionInfo: Sendable {
+    let name: String
+    let appVersion: String
+    let channel: String
+    let coreVersion: String
+    let revision: String
+
+    static let current: VersionInfo = {
+        let bundle = Bundle.main
+        let metadata = bundle.url(forResource: "XPinCoreVersion", withExtension: "plist")
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? PropertyListDecoder().decode([String: String].self, from: $0) }
+        return VersionInfo(info: bundle.infoDictionary ?? [:], core: metadata ?? [:])
+    }()
+
+    init(info: [String: Any], core: [String: String]) {
+        name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "XPin"
+        let development = info["XPinBuildChannel"] as? String == "development"
+        let version = info["CFBundleShortVersionString"] as? String ?? ""
+        appVersion = version.isEmpty ? "dev" : version + (development ? "-dev" : "")
+        channel = development ? "开发版" : "正式版"
+        coreVersion = core["Version"] ?? "未知"
+        revision = core["Revision"] ?? "未知"
+    }
+
+    var report: String {
+        """
+        \(name) v\(appVersion)（\(channel)）
+        XPinCore \(coreVersion) · \(revision)
+        macOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+        """
+    }
+}
+
+private typealias VersionState<T> = SwiftUI.State<T>
+
+public struct VersionInfoButton: View {
+    private let info = VersionInfo.current
+    private let checking: Bool
+    private let check: () -> Void
+    @VersionState private var presented = false
+    @VersionState private var copied = false
+
+    public init(checking: Bool, check: @escaping () -> Void) {
+        self.checking = checking
+        self.check = check
+    }
+
+    public var body: some View {
+        Button {
+            copied = false
+            presented = true
+        } label: {
+            Text("v\(info.appVersion)").font(.caption.monospacedDigit()).fixedSize()
+                .foregroundStyle(XPin.muted).frame(height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("查看应用和 XPinCore 版本")
+        .popover(isPresented: $presented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("版本信息").font(.headline)
+                    Spacer()
+                    Text(info.name).font(.callout).foregroundStyle(XPin.muted)
+                }
+                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 9) {
+                    detail("应用版本", "v" + info.appVersion)
+                    detail("XPinCore", info.coreVersion)
+                    detail("核心提交", info.revision)
+                    detail("更新渠道", info.channel)
+                }.textSelection(.enabled)
+                Divider()
+                Label("XPinCore 随本应用一起更新", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(XPin.muted)
+                HStack {
+                    Button(copied ? "已复制" : "复制版本信息") {
+                        let board = NSPasteboard.general
+                        board.clearContents()
+                        copied = board.setString(info.report, forType: .string)
+                    }
+                    Spacer()
+                    Button("检查更新") {
+                        presented = false
+                        check()
+                    }.disabled(checking).buttonStyle(.borderedProminent).tint(XPin.brand)
+                }
+            }
+            .padding(18).frame(width: 318)
+        }
+    }
+
+    private func detail(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(XPin.muted)
+            Text(value).monospacedDigit()
+        }
+    }
+}

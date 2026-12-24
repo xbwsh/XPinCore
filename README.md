@@ -1,6 +1,6 @@
 # XPinCore
 
-v0.0.2 配套 [XPinChargeTest v0.0.2](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.2) 和 [XPinPerfTest v0.0.7](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.7)。
+v0.0.3 配套 [XPinChargeTest v0.0.3](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.3) 和 [XPinPerfTest v0.0.8](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.8)。
 
 为 XPinPerfTest 和 XPinChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
 
@@ -12,6 +12,8 @@ v0.0.2 配套 [XPinChargeTest v0.0.2](https://github.com/xbwsh/XPinChargeTest/re
 - 运行 bash Integration/lan.sh，在本机以两个独立进程通过真实 Bonjour 测试随机标识的并发采集、独占保护、心跳与停止释放。需要本地网络权限，不访问手机。
 - 运行 ./Integration/test.sh。两个独立进程分别链接对应应用的连接代码，以模拟 ADB 和 HDC 轮流验证退出隔离。不会连接手机。
 - 在两个应用分别运行 ./scripts/test.sh 和 ./scripts/build-app.sh --dev。应用版本、更新签名及发布流程各自独立。当前使用同级源码，修改后需分别重建才能生效。
+
+构建时在签名前运行 `bash ../XPinCore/version-resource.sh "$app"`，将核心标签和短提交号写入应用的 `Contents/Resources/XPinCoreVersion.plist`。标签之后的提交或存在本地修改时显示 `-dev`，本地修改另作标记。没有 Git 元数据时显示「未知」。版本弹窗和诊断报告均读取该资源，无需在用户电脑上运行 Git。
 
 ## 所有权与数据边界
 

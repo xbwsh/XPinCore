@@ -15,21 +15,27 @@ public actor SharedADBCheck {
         return value
     }
 
-    public func validate(_ executable: URL) async throws {
-        let env = ProcessInfo.processInfo.environment
+    static func localPort(_ env: [String: String]) throws -> UInt16 {
         guard env["ADB_SERVER_SOCKET"] == nil,
               ["localhost", "127.0.0.1"].contains(env["ANDROID_ADB_SERVER_ADDRESS"] ?? "127.0.0.1"),
               let port = UInt16(env["ANDROID_ADB_SERVER_PORT"] ?? "5037"), port > 0 else {
             throw Self.incompatible
         }
-        if clientVersion == nil {
-            let output = try await Subprocess.run(executable, ["version"], timeout: 2)
-            guard let first = output.split(separator: "\n").first, first.hasPrefix("Android Debug Bridge version "),
-                  let number = first.split(separator: ".").last, let value = Int(number) else {
-                throw Self.incompatible
-            }
-            clientVersion = value
+        return port
+    }
+
+    static func protocolVersion(_ executable: URL) async throws -> Int {
+        let output = try await Subprocess.run(executable, ["version"], timeout: 2)
+        guard let first = output.split(separator: "\n").first, first.hasPrefix("Android Debug Bridge version "),
+              let number = first.split(separator: ".").last, let value = Int(number) else {
+            throw incompatible
         }
+        return value
+    }
+
+    public func validate(_ executable: URL) async throws {
+        let port = try Self.localPort(ProcessInfo.processInfo.environment)
+        if clientVersion == nil { clientVersion = try await Self.protocolVersion(executable) }
         // Keep blocking socket I/O off the main actor and the sampling executor.
         let server = try await Task.detached(priority: .utility) { try Self.readVersion(port: port) }.value
         try Self.check(server: server, client: clientVersion)

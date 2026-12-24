@@ -111,3 +111,28 @@ struct ButtonFeedback: ViewModifier {
     }
 }
 
+
+public struct UpdateVersionLabel: View {
+    let action: String
+    let version: String
+
+    public init(action: String, version: String) {
+        self.action = action
+        self.version = version
+    }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.down.circle.fill")
+            ViewThatFits(in: .horizontal) {
+                Text("\(action) v\(version)").fixedSize()
+                Text("v\(version)").fixedSize()
+                Text(action)
+            }
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(action) v\(version)")
+        .help("\(action) v\(version)")
+    }
+}

@@ -110,9 +110,7 @@ public enum UpdateService<Profile: UpdateConfiguration> {
     public static var updatePublicKeyBase64: String { Profile.updatePublicKeyBase64 }
 
     public static func appVersion() -> String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        guard !version.isEmpty else { return "dev" }
-        return Bundle.main.infoDictionary?["XPinBuildChannel"] as? String == "development" ? version + "-dev" : version
+        VersionInfo.current.appVersion
     }
 
     public static func isNewer(_ candidate: String, than current: String) -> Bool {
