@@ -1,6 +1,6 @@
 # XPinCore
 
-[v0.0.7](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.7) 配套 [XPinPerfTest v0.0.13](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.13)，包含共享调试服务启动器、支持指定 HDC 路径的设备发现接口、连接状态协调和采样质量组件。应用静态链接核心库，普通用户只需安装相应应用。
+[v0.0.7](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.7) 配套 [XPinPerfTest v0.0.13](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.13) 和 [XPinChargeTest v0.0.8](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.8)，包含共享调试服务启动器、支持指定 HDC 路径的设备发现接口、连接状态协调和采样质量组件。应用静态链接核心库，普通用户只需安装相应应用。
 
 历史版本 v0.0.6 配套 [XPinChargeTest v0.0.7](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) 和 [XPinPerfTest v0.0.12](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.12)。
 

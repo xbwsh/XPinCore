@@ -2,6 +2,20 @@ import Foundation
 import Testing
 @testable import XPinCore
 
+@Test func connectedDeviceSummaryReflectsRowsOnly() {
+    let empty = SidebarDeviceSummary(connected: 0, checking: 0, pending: 0)
+    #expect(empty.title == "已连接")
+    #expect(empty.count == 0)
+    #expect(empty.emptyMessage == "暂无已连接设备")
+    for (connected, checking, pending, title) in [(1, 0, 0, "已连接"), (0, 1, 0, "当前设备"),
+                                                   (0, 0, 1, "待连接"), (1, 1, 1, "当前设备")] {
+        let rows = SidebarDeviceSummary(connected: connected, checking: checking, pending: pending)
+        #expect(rows.title == title)
+        #expect(rows.count == connected + checking + pending)
+        #expect(rows.emptyMessage == nil)
+    }
+}
+
 @Test func historyButtonLabelsRespectConnectionIntent() {
     for state in [LinkAvailability.waiting, .unknown, .usbRequired, .unavailable, .failed, .changed] {
         #expect(state.action.presentation.title == "查找")

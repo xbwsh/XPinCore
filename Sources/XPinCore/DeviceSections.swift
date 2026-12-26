@@ -102,9 +102,25 @@ private struct SlideAway: AnimatableModifier {
     }
 }
 
+struct SidebarDeviceSummary {
+    let count: Int
+    let title: String
+    var emptyMessage: String? { count == 0 ? "暂无已连接设备" : nil }
+
+    init(connected: Int, checking: Int, pending: Int) {
+        count = connected + checking + pending
+        if pending > 0 && connected + checking == 0 {
+            title = "待连接"
+        } else {
+            title = checking + pending > 0 ? "当前设备" : "已连接"
+        }
+    }
+}
+
 /// The two tabs own presentation state only. Active readers live in the clients.
 public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
-    private let connected, checking, pending, live: Int
+    private let devices: SidebarDeviceSummary
+    private let live: Int
     private let saved: [SidebarRecord<Item>]
     private let peers: [WirelessPeer]
     private let selection: UUID?
@@ -135,9 +151,7 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                 @ViewBuilder monitoring: @escaping () -> Live,
                 @ViewBuilder records: @escaping (Item) -> Saved,
                 @ViewBuilder tools: @escaping () -> Tools) {
-        self.connected = connected
-        self.checking = checking
-        self.pending = pending
+        devices = SidebarDeviceSummary(connected: connected, checking: checking, pending: pending)
         self.peers = peers
         self.live = live
         self.saved = saved
@@ -215,15 +229,17 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                     liveRows()
                     Divider().padding(8)
                 }
-                heading(pending > 0 && connected + checking == 0 ? "待连接" : checking + pending > 0 ? "当前设备" : "已连接", connected + checking + pending)
+                if !message.isEmpty {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(XPin.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                }
+                heading(devices.title, devices.count)
                     .foregroundStyle(XPin.muted).padding(.horizontal, 9)
                 onlineRows()
-                if !message.isEmpty {
-                    Text(message)
-                        .font(.callout).foregroundStyle(XPin.muted)
-                        .fixedSize(horizontal: false, vertical: true).padding(9)
-                } else if connected == 0 && checking == 0 && pending == 0 {
-                    Text("点击「查找设备」或「手动连接」。")
+                if let emptyMessage = devices.emptyMessage {
+                    Text(emptyMessage)
                         .font(.callout).foregroundStyle(XPin.muted)
                         .lineLimit(1).minimumScaleFactor(0.9).padding(9)
                 }
