@@ -53,6 +53,12 @@ struct CaptureDirectory {
     }
 
     private(set) var entries: [UUID: Entry] = [:]
+    func isVisible(_ kind: CaptureKind, for key: String, among visible: Set<UUID>) -> Bool {
+        entries.contains { id, entry in
+            visible.contains(id) && entry.beacon.kind == kind && entry.beacon.matches(key)
+        }
+    }
+
     // Use local monotonic time. Replayed/cached TXT values never extend a lease.
     mutating func receive(_ beacon: CaptureBeacon, tick: UInt64, now: TimeInterval) {
         if let old = entries[beacon.session] {
@@ -230,6 +236,12 @@ public final class CapturePresence: ObservableObject {
 
     public func kinds(for key: String) -> Set<CaptureKind> {
         Set(peers.values.compactMap { $0.matches(key) ? $0.kind : nil })
+    }
+
+    /// Scheduling hint only. Destructive operations must still respect
+    /// requireIdle, including its grace period after a beacon disappears.
+    public func isVisible(_ kind: CaptureKind, for key: String) -> Bool {
+        !browsingFailed && directory.isVisible(kind, for: key, among: visible)
     }
 
     public nonisolated static func requireIdle(_ key: String) throws {

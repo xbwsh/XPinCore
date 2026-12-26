@@ -36,6 +36,22 @@ private func response(_ second: Int, id: String = identity) -> String {
     }
 }
 
+@Test func pollingAfterStreamingUsesOnlyVerifiedDeviceTimesInsideTheRead() throws {
+    let start = base.addingTimeInterval(-0.85)
+    var stream = HarmonyBatteryStream(expected: identity, started: start)
+    var last: HarmonyBatteryObservation?
+    try stream.receive(Data((clockLine + response(0)).utf8), at: start.addingTimeInterval(0.55)) { last = $0 }
+    let first = try #require(last)
+    let request = first.sampledAt.addingTimeInterval(1.02)
+    let delivery = first.sampledAt.addingTimeInterval(1.757)
+    let reply = response(1).replacingOccurrences(of: "21.100", with: "21.403")
+    let mapped = try #require(first.clock.time(in: reply, requestedAt: request, receivedAt: delivery))
+    #expect(Int((mapped.timeIntervalSince(first.sampledAt) * 1000).rounded()) == 1303)
+    for invalid in [response(0), response(2), "capacity: 57", "Current time: bad"] {
+        #expect(first.clock.time(in: invalid, requestedAt: request, receivedAt: delivery) == nil)
+    }
+}
+
 @Test func boundedClockCorrectionPreservesTheActualSamplesAndGaps() throws {
     var stream = HarmonyBatteryStream(expected: identity, started: base.addingTimeInterval(-0.1))
     var rows = [Date]()

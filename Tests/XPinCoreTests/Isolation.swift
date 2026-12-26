@@ -165,6 +165,22 @@ private struct PeerFixture: ListedTransport {
     #expect(directory.entries.isEmpty)
 }
 
+@Test func samplingCanSwitchBeforeCaptureProtectionExpires() {
+    let active = CaptureBeacon(key: "hdc:a", kind: .performance)
+    let other = CaptureBeacon(key: "hdc:b", kind: .performance)
+    var directory = CaptureDirectory()
+    directory.receive(active, tick: 1, now: 0)
+    directory.receive(other, tick: 1, now: 0)
+    #expect(directory.isVisible(.performance, for: "hdc:a", among: [active.session]))
+    #expect(!directory.isVisible(.charging, for: "hdc:a", among: [active.session]))
+    directory.update(visible: [other.session], now: 1)
+    #expect(!directory.isVisible(.performance, for: "hdc:a", among: [other.session]))
+    #expect(directory.entries[active.session] != nil)
+    directory.update(visible: [other.session], now: 3)
+    #expect(directory.entries[active.session] == nil)
+    #expect(!directory.isVisible(.performance, for: "hdc:a", among: [active.session]))
+}
+
 @Test func privateRecoveryRequiresVerifiedIdentity() throws {
     let id = UUID()
     var phone = PeerFixture(id: "192.0.2.3:5555")

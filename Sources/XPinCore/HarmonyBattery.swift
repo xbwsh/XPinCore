@@ -6,6 +6,20 @@ import Darwin
 public struct HarmonyBatteryObservation: Sendable {
     public let text: String
     public let sampledAt: Date
+    public let clock: Clock
+
+    /// Reuse the same device clock after moving to a single verified HDC read.
+    /// Only accept a time inside that read's request/response window.
+    public struct Clock: Sendable {
+        fileprivate let zone: String
+        fileprivate let offset: TimeInterval
+
+        public func time(in response: String, requestedAt: Date, receivedAt: Date) -> Date? {
+            guard let stamp = HarmonyBatteryObservation.deviceTime(in: response, zone: zone) else { return nil }
+            let time = stamp.addingTimeInterval(offset)
+            return (time >= requestedAt && time <= receivedAt) ? time : nil
+        }
+    }
 
     public static func deviceTime(in text: String, zone: String) -> Date? {
         guard zone.range(of: #"^[+-][0-9]{4}$"#, options: .regularExpression) != nil,
@@ -113,7 +127,7 @@ struct HarmonyBatteryStream {
                 previousEnd = sent
                 previousObservation = time
                 verified = false
-                try emit(HarmonyBatteryObservation(text: text, sampledAt: time))
+                try emit(HarmonyBatteryObservation(text: text, sampledAt: time, clock: .init(zone: zone, offset: offset)))
                 text = ""
             } else if deviceStart != nil {
                 if line.count == 64, line.allSatisfy(\.isHexDigit) {
