@@ -36,6 +36,33 @@ private func response(_ second: Int, id: String = identity) -> String {
     }
 }
 
+@Test func boundedClockCorrectionPreservesTheActualSamplesAndGaps() throws {
+    var stream = HarmonyBatteryStream(expected: identity, started: base.addingTimeInterval(-0.1))
+    var rows = [Date]()
+    let input = [(clockLine + response(0), 0.2), (response(1), 1.3),
+                 (response(2), 1.76), (response(3) + response(4), 4.8), (response(7), 7.1)]
+    for (packet, arrival) in input {
+        try stream.receive(Data(packet.utf8), at: base.addingTimeInterval(arrival)) { rows.append($0.sampledAt) }
+    }
+    // 370 ms clock lead measured at the end marker, then two batched
+    // observations and two genuinely missing seconds. Never stretch a batch.
+    #expect(rows.map { Int(($0.timeIntervalSince(base) * 1000).rounded()) } == [100, 1100, 1730, 2730, 3730, 6730])
+}
+
+@Test func correctionCannotReorderSamplesOrAdmitLargeFutureJumps() throws {
+    let reordered = response(0).replacingOccurrences(of: "20.100", with: "20.700")
+        .replacingOccurrences(of: "1700000000130", with: "1700000000830")
+    for (packet, arrival) in [(reordered, 0.15), (response(3), 0.98)] {
+        var stream = HarmonyBatteryStream(expected: identity, started: base)
+        try stream.receive(Data((clockLine + response(0)).utf8), at: base.addingTimeInterval(0.14)) { _ in }
+        #expect(throws: CommandError.self) {
+            try stream.receive(Data(packet.utf8), at: base.addingTimeInterval(arrival)) {
+                _ in Issue.record("invalid sample")
+            }
+        }
+    }
+}
+
 @Test func batteryStreamRejectsWrongIdentityStaleOrInvalidClocks() throws {
     for invalid in [response(0), response(1, id: String(repeating: "d", count: 64)),
                     identity + "\n" + response(1), identity + "\nCurrent time: 2023-11-15 06:13:20.800\n" + response(1, id: ""),

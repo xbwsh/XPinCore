@@ -54,6 +54,7 @@ struct HarmonyBatteryStream {
     private let started: Date
     private var zone: String?
     private var previousEnd: Date?
+    private var previousObservation: Date?
     private var verified = false
     private var deviceStart: Date?
     private var offset: TimeInterval = 0
@@ -97,10 +98,20 @@ struct HarmonyBatteryStream {
                       let stamp = HarmonyBatteryObservation.deviceTime(in: text, zone: zone),
                       stamp >= deviceStart, stamp <= sent, sent.timeIntervalSince(stamp) < 3.5,
                       stamp > (previousEnd ?? .distantPast) else { throw invalid }
+                // A small wall-clock adjustment can put even a verified
+                // reading ahead of the receiver. The end marker must have
+                // been sent before it arrived. Use that bound only when the
+                // current offset is impossible, never to smooth a delay.
+                let ahead = sent.addingTimeInterval(offset).timeIntervalSince(now)
+                if ahead > 0 {
+                    guard ahead <= 1 else { throw invalid }
+                    offset = now.timeIntervalSince(sent)
+                }
                 let time = stamp.addingTimeInterval(offset)
                 guard time >= started, now.timeIntervalSince(time) <= 10,
-                      time <= now else { throw invalid }
+                      time <= now, time > (previousObservation ?? .distantPast) else { throw invalid }
                 previousEnd = sent
+                previousObservation = time
                 verified = false
                 try emit(HarmonyBatteryObservation(text: text, sampledAt: time))
                 text = ""
