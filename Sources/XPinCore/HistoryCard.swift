@@ -20,15 +20,16 @@ extension HistoryAction {
 public struct HistoryCard: View {
     let peer: WirelessPeer
     let status: LinkAvailability
+    let usbStatus: String?
     let blocked: Bool
     let perform: (HistoryAction) -> Void
     let forget: () -> Void
-    @CardState private var confirming = false
 
-    public init(_ peer: WirelessPeer, status: LinkAvailability, blocked: Bool,
+    public init(_ peer: WirelessPeer, status: LinkAvailability, usbStatus: String? = nil, blocked: Bool,
                 perform: @escaping (HistoryAction) -> Void, forget: @escaping () -> Void) {
         self.peer = peer
         self.status = status
+        self.usbStatus = usbStatus
         self.blocked = blocked
         self.perform = perform
         self.forget = forget
@@ -45,7 +46,7 @@ public struct HistoryCard: View {
                 .help(peer.name)
             HStack(spacing: 4) {
                 Text(peer.platform.rawValue + " ·").foregroundStyle(XPin.muted).fixedSize()
-                Text(status.rawValue)
+                Text(status == .offline ? usbStatus ?? status.rawValue : status.rawValue)
                     .minimumScaleFactor(0.9)
                     .foregroundStyle(status == .reachable || status == .usbReady ? XPin.brand : XPin.muted)
                     .help(peer.connectionGuide)
@@ -63,9 +64,9 @@ public struct HistoryCard: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: style.icon).frame(width: 12)
-                            Text(style.title)
+                            if status != .offline { Text(style.title) }
                         }
-                        .fixedSize().padding(.horizontal, 7).frame(minWidth: 52, minHeight: 23)
+                        .fixedSize().padding(.horizontal, 7).frame(minWidth: status == .offline ? 24 : 52, minHeight: 23)
                         .background(style.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                     }
@@ -74,12 +75,7 @@ public struct HistoryCard: View {
                     .accessibilityLabel(style.title + peer.name)
                     .help(style.title + " · " + peer.name)
                 }
-                Button { confirming = true } label: {
-                    Image(systemName: "trash").frame(width: 20, height: 23)
-                }
-                .buttonStyle(.plain).foregroundStyle(XPin.muted)
-                .disabled(blocked || status.action == .busy)
-                .help("忘记设备").accessibilityLabel("忘记\(peer.name)")
+                ForgetDeviceButton(peer, blocked: blocked || status.action == .busy, forget: forget)
             }
             .font(.system(size: 10, weight: .medium)).lineLimit(1)
         }
@@ -89,11 +85,56 @@ public struct HistoryCard: View {
             Button("取消", role: .cancel) {}
             Button("查找") { perform(.recheck) }
         } message: { Text(peer.connectionGuide) }
+    }
+}
+
+public struct ForgetDeviceButton: View {
+    private let peer: WirelessPeer
+    private let blocked: Bool
+    private let forget: () -> Void
+    private let store = WirelessHistoryStore()
+    @CardState private var allowed = false
+    @CardState private var confirming = false
+    @CardState private var denied = false
+
+    public init(_ peer: WirelessPeer, blocked: Bool = false, forget: @escaping () -> Void) {
+        self.peer = peer
+        self.blocked = blocked
+        self.forget = forget
+    }
+
+    private func check() -> Bool {
+        allowed = store.canForget(peer)
+        if !allowed { denied = true }
+        return allowed
+    }
+
+    public var body: some View {
+        Button {
+            if check() { confirming = true }
+        } label: {
+            Image(systemName: allowed ? "trash" : "lock.fill").frame(width: 20, height: 23)
+        }
+        .buttonStyle(.plain).foregroundStyle(XPin.muted)
+        .disabled(blocked || !allowed)
+        .help(allowed ? "忘记设备" : "设备使用中，请先在性能版和充电版断开连接。")
+        .accessibilityLabel(allowed ? "忘记\(peer.name)" : "\(peer.name) 已受保护，暂时无法忘记")
+        .task(id: peer.id) {
+            while !Task.isCancelled {
+                allowed = store.canForget(peer)
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
+        }
         .alert("忘记「\(peer.name)」？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
-            Button("忘记设备", role: .destructive) { forget() }
+            Button("忘记设备", role: .destructive) { if !blocked && check() { forget() } }
         } message: {
-            Text("从本机两个应用的已知设备中移除，当前连接不受影响，保留测试记录和系统配对。")
+            Text("从两个应用中移除并隐藏，直到再次查找设备。仅断开本应用独占的空闲无线通道，保留共享连接、测试记录和系统配对。")
+        }
+        .alert("暂时无法忘记设备", isPresented: $denied) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("请先结束测试，并在性能版和充电版中断开这台设备。")
         }
     }
 }

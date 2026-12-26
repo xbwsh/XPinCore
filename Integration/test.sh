@@ -11,13 +11,13 @@ for n in XPinPerfTest XPinChargeTest; do
     cd "$n"
     if [[ $n == XPinChargeTest ]]; then
         source scripts/env.sh
-        sources=(Sources/XPinChargeTest/{Models,Services,Sources}/*.swift)
+        sources=(Sources/XPinChargeTest/{Models,Services,Sources}/*.swift Sources/XPinChargeTest/{Updater,UpdateTransaction,AppSettings,Subprocess}.swift)
     else
-        sources=(Sources/XPinPerfTest/{ADB,ChartScale,ChartTimeLabel,DeviceCenter,RecordingStore,RecordingTimeline,Export,FPSLayer,HDC,HarmonySampler,IOSBridge,MetricSeries,Monitor,Sampler,WirelessHistory,WirelessADBServer}.swift)
+        source scripts/test-sources.sh
     fi
     source ../XPinCore/link.sh
     xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$PWD/.build/module-cache" \
-        "${core_flags[@]}" "${sources[@]}" Sources/"$n"/{Updater,UpdateTransaction,AppSettings,Subprocess}.swift \
+        "${core_flags[@]}" "${sources[@]}" \
         "$root/XPinCore/Integration/Client.swift" -o "$work/$n"
     )
 done

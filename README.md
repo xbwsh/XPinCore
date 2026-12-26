@@ -1,6 +1,8 @@
 # XPinCore
 
-v0.0.6 配套 [XPinChargeTest v0.0.7](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) 和 [XPinPerfTest v0.0.12](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.12)。
+[v0.0.7](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.7) 配套 [XPinPerfTest v0.0.13](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.13)，包含共享调试服务启动器、支持指定 HDC 路径的设备发现接口、连接状态协调和采样质量组件。应用静态链接核心库，普通用户只需安装相应应用。
+
+历史版本 v0.0.6 配套 [XPinChargeTest v0.0.7](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) 和 [XPinPerfTest v0.0.12](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.12)。
 
 为 XPinPerfTest 和 XPinChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
 
@@ -14,12 +16,12 @@ CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理�
 
 同级放置 XPinCore、XPinPerfTest、XPinChargeTest 三个目录。应用的 scripts/build-app.sh 和 scripts/test.sh 通过 link.sh 使用独立的 SwiftPM 构建目录。Xcode 工程引用同级本地包。spm.sh 在混装旧版私有接口的 Command Line Tools 上使用工具链自带的公开接口，不修改系统文件。
 
-- 在公共库运行 ./spm.sh test 检查地址解析和锁冲突。
+- 在公共库运行 `./spm.sh test` 检查地址解析、锁冲突及冷启动。使用 `XPIN_TEST_LAUNCHD=1 ./spm.sh test` 可在 macOS 图形登录会话中额外验证临时模拟服务的启动和清理，不访问手机。
 - 运行 bash Integration/lan.sh，在本机以两个独立进程通过真实 Bonjour 测试随机标识的并发采集、独占保护、心跳与停止释放。需要本地网络权限，不访问手机。
 - 运行 ./Integration/test.sh。两个独立进程分别链接对应应用的连接代码，以模拟 ADB 和 HDC 轮流验证退出隔离。不会连接手机。
 - 在两个应用分别运行 ./scripts/test.sh 和 ./scripts/build-app.sh --dev。应用版本、更新签名及发布流程各自独立。当前使用同级源码，修改后需分别重建才能生效。
 
-构建时在签名前运行 `bash ../XPinCore/version-resource.sh "$app"`，将核心标签和短提交号写入应用的 `Contents/Resources/XPinCoreVersion.plist`。标签之后的提交或存在本地修改时显示 `-dev`，本地修改另作标记。没有 Git 元数据时显示「未知」。版本弹窗和诊断报告均读取该资源，无需在用户电脑上运行 Git。
+构建时在签名前运行 `bash ../XPinCore/version-resource.sh "$app"`，将核心标签和短提交号写入应用的 `Contents/Resources/XPinCoreVersion.plist`。标签之后的提交或存在本地修改时显示 `-dev`，本地修改另作标记。目标版本由 VERSION 指定，仅在对应标签且工作区干净时显示正式版本。没有 Git 元数据时提交号显示「未知」，版本标为开发版。版本弹窗和诊断报告均读取该资源，无需在用户电脑上运行 Git。
 
 ## 所有权与数据边界
 

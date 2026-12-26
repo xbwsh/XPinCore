@@ -39,3 +39,40 @@ import Testing
     #expect(RecordLine.grouped([rows[3]]).map(\.id) == [.day(yesterday), .record(rows[3].id)])
     #expect(RecordLine<String>.grouped([]).isEmpty)
 }
+
+private struct CardPhone: DeviceCardDevice {
+    let id: String
+    var platform = DevicePlatform.android
+    var hardwareSerial: String?
+    var name = "REDMI K Pad"
+    var modelCode: String? = "25079RPDCC"
+    var state = "device"
+    var isWireless = false
+    var physicalID: String { hardwareSerial ?? id }
+}
+
+@Test func cardNamesReflectOnlyVisiblePhysicalDevices() {
+    let first = CardPhone(id: "ABC12345678")
+    let second = CardPhone(id: "XYZ87654321")
+    let same = CardPhone(id: "192.0.2.1:5555", hardwareSerial: first.id, isWireless: true)
+    let other = CardPhone(id: "OTHER", name: "Other", modelCode: "OTHER")
+    #expect(first.cardName(among: [first]) == "REDMI K Pad")
+    #expect(first.cardName(among: [first, other, same]) == "REDMI K Pad")
+    #expect(first.cardName(among: [first, second]) == "REDMI K Pad · 12345678")
+    #expect(same.cardName(among: [same, second]) == "REDMI K Pad · 12345678")
+    #expect(second.cardName(among: [second, first]) == "REDMI K Pad · 87654321")
+    #expect(second.cardName(among: [second]) == "REDMI K Pad")
+    let collision = CardPhone(id: "XYZ12345678")
+    let pair = [first, collision]
+    #expect(first.cardName(among: pair) != collision.cardName(among: pair))
+    let unverified = CardPhone(id: "192.0.2.2:5555", isWireless: true)
+    #expect(!unverified.cardName(among: [first, unverified]).contains("5555"))
+}
+
+@Test func pendingCardActionsFollowTransportAndApp() {
+    #expect(DeviceCardAction(wireless: false, requiresWiFi: false).rawValue == "有线连接")
+    #expect(DeviceCardAction(wireless: false, requiresWiFi: true).rawValue == "转无线")
+    for requiresWiFi in [true, false] {
+        #expect(DeviceCardAction(wireless: true, requiresWiFi: requiresWiFi).rawValue == "无线连接")
+    }
+}

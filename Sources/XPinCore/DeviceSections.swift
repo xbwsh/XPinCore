@@ -104,7 +104,7 @@ private struct SlideAway: AnimatableModifier {
 
 /// The two tabs own presentation state only. Active readers live in the clients.
 public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
-    private let connected, checking, live: Int
+    private let connected, checking, pending, live: Int
     private let saved: [SidebarRecord<Item>]
     private let peers: [WirelessPeer]
     private let selection: UUID?
@@ -126,7 +126,7 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
     @SidebarState private var device: String?
     @SidebarState private var status: SidebarExport?
 
-    public init(connected: Int, checking: Int, peers: [WirelessPeer], live: Int,
+    public init(connected: Int, checking: Int, pending: Int = 0, peers: [WirelessPeer], live: Int,
                 saved: [SidebarRecord<Item>], selection: UUID? = nil, message: String,
                 showHistory: Binding<Bool>, onShowDevices: @escaping () -> Void = {},
                 @ViewBuilder online: @escaping () -> Online,
@@ -137,6 +137,7 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                 @ViewBuilder tools: @escaping () -> Tools) {
         self.connected = connected
         self.checking = checking
+        self.pending = pending
         self.peers = peers
         self.live = live
         self.saved = saved
@@ -214,18 +215,17 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                     liveRows()
                     Divider().padding(8)
                 }
-                heading(checking > 0 ? "当前设备" : "已连接", connected + checking)
+                heading(pending > 0 && connected + checking == 0 ? "待连接" : checking + pending > 0 ? "当前设备" : "已连接", connected + checking + pending)
                     .foregroundStyle(XPin.muted).padding(.horizontal, 9)
                 onlineRows()
-                if connected == 0 && checking == 0 {
-                    Text("点击「查找设备」或「手动连接」。")
-                        .font(.callout).foregroundStyle(XPin.muted)
-                        .lineLimit(1).minimumScaleFactor(0.9).padding(9)
-                        .help(message).accessibilityHint(message)
-                } else if !message.isEmpty {
+                if !message.isEmpty {
                     Text(message)
                         .font(.callout).foregroundStyle(XPin.muted)
                         .fixedSize(horizontal: false, vertical: true).padding(9)
+                } else if connected == 0 && checking == 0 && pending == 0 {
+                    Text("点击「查找设备」或「手动连接」。")
+                        .font(.callout).foregroundStyle(XPin.muted)
+                        .lineLimit(1).minimumScaleFactor(0.9).padding(9)
                 }
                 Divider().padding(8)
                 HStack {

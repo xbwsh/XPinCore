@@ -5,6 +5,18 @@ import Testing
 private enum Android: ADBParsing {}
 private enum Harmony: HDCParsing {}
 
+@Test func usbNamesRequireAnUnambiguousSerial() {
+    let usb = AndroidUSBNames(entries: [
+        ("pad", " REDMI K Pad "), ("phone", "Android"), ("other", "Pixel 9"),
+        ("duplicate", "Model A"), ("duplicate", "Model B"), ("duplicate", "Model A")
+    ])
+    #expect(usb.product(for: "pad") == "REDMI K Pad")
+    #expect(usb.product(for: "other") == "Pixel 9")
+    #expect(usb.product(for: "phone") == nil)
+    #expect(usb.product(for: "duplicate") == nil)
+    #expect(usb.product(for: "unknown") == nil)
+}
+
 @Test func endpointRules() throws {
     #expect(Android.normalizedConnectAddress(" 192.0.2.1 ") == "192.0.2.1:5555")
     #expect(Android.hostPart("[::1]:5555") == "[::1]")
@@ -25,11 +37,13 @@ private enum Harmony: HDCParsing {}
     #expect(throws: CommandError.self) { try DeviceLease(key) }
 }
 
-private struct PeerFixture: LinkDevice {
+private struct PeerFixture: ListedTransport {
+    var adbSessionID: UUID? = nil
+    var transportID: Int? = nil
     let id: String
     var platform = DevicePlatform.android
     var hardwareSerial: String? = "one"
-    let name = "Test"
+    var name = "Test"
     var state = "device"
     var isWireless = true
     var transport: String? { isWireless ? "Wi-Fi" : "USB" }
@@ -108,7 +122,10 @@ private struct PeerFixture: LinkDevice {
     let id = UUID()
     var phone = PeerFixture(id: "192.0.2.3:5555")
     let link = try #require(WirelessRecovery(phone, session: id, transport: 4))
-    #expect(WirelessRecovery(phone, session: nil, transport: 4) == nil)
+    let shared = try #require(WirelessRecovery(phone, session: nil, transport: 4))
+    #expect(shared.accepts(phone, session: nil, transport: 5))
+    #expect(!shared.accepts(phone, session: id, transport: 5))
+    #expect(!shared.shouldRetry(misses: 1, visible: [PeerFixture]()))
     #expect(link.accepts(phone, session: id, transport: 7))
     #expect(!link.accepts(phone, session: UUID(), transport: 7))
     #expect(!link.accepts(phone, session: nil, transport: 7))
@@ -116,6 +133,7 @@ private struct PeerFixture: LinkDevice {
     #expect(!link.shouldRetry(misses: 1, visible: [phone]))
     #expect((1...6).filter { link.shouldRetry(misses: $0, visible: [PeerFixture]()) } == [1, 3])
     phone.hardwareSerial = "replacement"
+    #expect(!shared.accepts(phone, session: nil, transport: 5))
     #expect(!link.accepts(phone, session: id, transport: 7))
     phone.hardwareSerial = nil
     #expect(!link.accepts(phone, session: id, transport: 7))
@@ -168,8 +186,8 @@ private struct PeerFixture: LinkDevice {
     let peer = try #require(WirelessPeer(phone))
     let ios = try #require(WirelessPeer(PeerFixture(id: "wifi:demo", platform: .iPhone)))
     let usb = try #require(WirelessPeer.verified(PeerFixture(id: "one", isWireless: false)))
-    #expect(ConnectionHistory.status(ios, last: .reachable, detached: false).action == .find)
-    #expect(ConnectionHistory.status(usb, last: nil, detached: false).action == .check)
+    #expect(ConnectionHistory.status(ios, last: nil, detached: false) == .offline)
+    #expect(ConnectionHistory.status(usb, last: nil, detached: false) == .offline)
     #expect(ConnectionHistory.status(peer, last: .reachable, detached: true).action == .reconnect)
     #expect(ConnectionHistory.status(peer, last: .changed, detached: true).action == .rediscover)
     #expect(ConnectionHistory.status(usb, last: .authorization, detached: false).action == .guide)
@@ -180,4 +198,174 @@ private struct PeerFixture: LinkDevice {
     for state in [LinkAvailability.unknown, .waiting, .failed, .changed, .authorization, .unavailable, .usbRequired] {
         #expect(!state.action.requestsConnection)
     }
+}
+
+@Test func appleNameMigrationPreservesIdentityAndNewerNames() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    let store = WirelessHistoryStore(directory: dir)
+    var phone = PeerFixture(id: "wifi:demo", platform: .iPhone, name: "iPhone19,7")
+    let old = try #require(WirelessPeer(phone))
+    try store.update(adding: [old])
+    defaults.set("iPhone18promax", forKey: "iosInfo.name.demo")
+    defaults.set("iPhone17,1", forKey: "iosInfo.model.demo")
+    try store.restoreAppleNames(from: defaults)
+    #expect(try store.load() == [old])
+    defaults.set("iPhone19,7", forKey: "iosInfo.model.demo")
+    try store.restoreAppleNames(from: defaults)
+    let renamed = try #require(store.load().first)
+    #expect(renamed.name == "iPhone18promax" && renamed.id == old.id && renamed.address == old.address)
+    #expect(try store.update(adding: [old]) == [renamed])
+    phone.name = "新名字"
+    let fresh = try #require(WirelessPeer(phone))
+    try store.update(adding: [fresh])
+    try store.restoreAppleNames(from: defaults)
+    #expect(try store.load() == [fresh])
+}
+
+@Test func localStatusDoesNotGrantConnection() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let perf = LocalConnections(.performance, directory: dir)
+    let charge = LocalConnections(.charge, directory: dir)
+    let now = Date()
+    for platform in DevicePlatform.allCases {
+        let device = PeerFixture(id: platform == .iPhone ? "wifi:one" : "192.168.1.8:5555", platform: platform)
+        var peer = try #require(WirelessPeer(device))
+        peer.paused = true
+        let none: [PeerFixture] = []
+        perf.publish([try #require(LocalConnections.Entry(device, testing: true))], now: now)
+        let seen = charge.refreshed(now: now)
+        #expect(seen.label(device) == "性能测试中")
+        #expect(seen.candidates([peer], excluding: none) == [peer])
+        #expect(seen.candidates([peer], excluding: [device]).isEmpty)
+        #expect(seen.candidates([], excluding: none).isEmpty)
+        #expect(charge.refreshed(now: now.addingTimeInterval(9)).label(device) == nil)
+        charge.publish([try #require(LocalConnections.Entry(device, testing: false))], now: now)
+        perf.publish([])
+        #expect(charge.refreshed(now: now).label(device) == nil)
+        #expect(perf.refreshed(now: now).label(device) == "充电已连接")
+        charge.publish([try #require(LocalConnections.Entry(device, testing: true))], now: now)
+        #expect(perf.refreshed(now: now).label(device) == "充电测试中")
+        perf.publish([try #require(LocalConnections.Entry(device, testing: false))], now: now)
+        #expect(charge.refreshed(now: now).label(device) == "性能已连接")
+        #expect(ConnectionHistory.status(peer, last: .unavailable, detached: true) == .offline)
+        #expect(!ConnectionHistory.status(peer, last: nil, detached: true).action.requestsConnection)
+        let missing = await LocalConnections.missing([device]) { _ in [] }
+        #expect(missing.contains(device))
+        let present = await LocalConnections.missing([device]) { _ in [device] }
+        #expect(present.isEmpty)
+    }
+    let usb = PeerFixture(id: "one", isWireless: false)
+    perf.publish([try #require(LocalConnections.Entry(usb, testing: false))])
+    let old = try #require(WirelessPeer(PeerFixture(id: "192.168.1.8:5555")))
+    #expect(charge.refreshed().usbLabel(old) == "USB · 性能已连接")
+    #expect(charge.refreshed().candidates([old], excluding: [PeerFixture]()).isEmpty)
+}
+
+@Test func historyProtectionSurvivesLossOfPresenceAndOneClientDisconnecting() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let left = WirelessHistoryStore(directory: dir)
+    let right = WirelessHistoryStore(directory: dir)
+    for platform in DevicePlatform.allCases {
+        let wifi = PeerFixture(id: platform == .iPhone ? "wifi:one" : "192.168.1.2:5555", platform: platform)
+        let peer = try #require(WirelessPeer(wifi))
+        let usb = try #require(WirelessPeer.verified(PeerFixture(id: "one", platform: platform, isWireless: false)))
+        let other = try #require(WirelessPeer.verified(PeerFixture(id: "two", platform: platform,
+                                                                   hardwareSerial: "two", isWireless: false)))
+        let original = try left.update(adding: [peer, other])
+        #expect(right.canForget(peer))
+        do {
+            let first = try left.protect(usb.id)
+            defer { withExtendedLifetime(first) {} }
+            do {
+                let second = try right.protect(peer.id)
+                defer { withExtendedLifetime(second) {} }
+                #expect(!left.canForget(peer))
+                #expect(throws: (any Error).self) { try right.update(forgetting: [other.id, peer.id]) }
+                #expect(try left.load() == original)
+            }
+            // No live snapshots are published while reconnecting.
+            #expect(!right.canForget(peer))
+            #expect(throws: (any Error).self) { try right.update(forgetting: [peer.id]) }
+            #expect(try right.update(forgetting: [other.id]) == [peer])
+        }
+        #expect(right.canForget(peer))
+        #expect(try right.update(forgetting: [peer.id]).isEmpty)
+    }
+}
+
+@MainActor @Test func passiveWatchSeparatesAvailabilityFromSelection() async throws {
+    for platform in DevicePlatform.allCases {
+        let row = PeerFixture(id: platform == .iPhone ? "wifi:one" : "192.168.1.8:5555", platform: platform)
+        let peer = try #require(WirelessPeer(row))
+        var watch = TransportWatch<PeerFixture>()
+        await watch.poll([], history: [peer]) { _ in [row] }
+        #expect(watch.reachable == [peer.id])
+        #expect(watch.missing.isEmpty)
+        for _ in 0..<3 {
+            await watch.poll([row], history: [peer]) { _ in throw URLError(.timedOut) }
+            #expect(watch.missing.isEmpty && watch.checking == [row] && watch.reachable == [peer.id])
+        }
+        await watch.poll([row], history: [peer]) { _ in [] }
+        #expect(watch.missing.isEmpty && watch.checking == [row])
+        await watch.poll([row], history: [peer]) { _ in [row] }
+        #expect(watch.missing.isEmpty && watch.checking.isEmpty)
+        for _ in 0..<2 { await watch.poll([row], history: [peer]) { _ in [] } }
+        #expect(watch.missing == [row] && watch.reachable.isEmpty)
+        await watch.poll([], history: [peer]) { _ in [row] }
+        #expect(watch.reachable == [peer.id] && watch.missing.isEmpty)
+        let other = PeerFixture(id: row.id, platform: platform, hardwareSerial: "replacement")
+        await watch.poll([row], history: [peer]) { _ in [other] }
+        #expect(watch.missing == [row] && watch.reachable.isEmpty)
+        await watch.poll([], history: []) { _ in Issue.record("queried forgotten device"); return [] }
+        #expect(watch.reachable.isEmpty)
+    }
+}
+
+@Test func forgottenResultsStayHiddenUntilAnExplicitNewSearch() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let left = WirelessHistoryStore(directory: dir), right = WirelessHistoryStore(directory: dir)
+    for platform in DevicePlatform.allCases {
+        let wifi = PeerFixture(id: platform == .iPhone ? "wifi:one" : "192.168.1.8:5555", platform: platform)
+        let usb = PeerFixture(id: "one", platform: platform, isWireless: false)
+        let other = PeerFixture(id: wifi.id, platform: platform, hardwareSerial: "two")
+        let peer = try #require(WirelessPeer(wifi))
+        let start = Date().addingTimeInterval(-1)
+        try left.update(adding: [peer])
+        do {
+            let active = try right.protect(peer.id)
+            defer { withExtendedLifetime(active) {} }
+            #expect(throws: (any Error).self) { try left.update(forgetting: [peer.id]) }
+            #expect(!right.forgotten(wifi, since: start))
+        }
+        try left.update(forgetting: [peer.id])
+        #expect(right.forgotten(wifi, since: start))
+        #expect(right.forgotten(usb, since: start))
+        if platform != .iPhone { #expect(!right.forgotten(other, since: start)) }
+        #expect(!right.forgotten(wifi, since: Date().addingTimeInterval(1)))
+        #expect(try right.update(adding: [peer], importOnly: true).isEmpty)
+        #expect(try right.update(adding: [peer]) == [peer])
+        try right.update(forgetting: [peer.id])
+    }
+}
+
+@MainActor @Test func incompleteWirelessScanStillConfirmsUSBRemoval() async {
+    var usb = PeerFixture(id: "usb", platform: .iPhone)
+    usb.isWireless = false
+    let wifi = PeerFixture(id: "wifi:one", platform: .iPhone)
+    var watch = TransportWatch<PeerFixture>()
+    for _ in 0..<2 {
+        await watch.pollSnapshot([usb, wifi], history: []) { _ in .init([], wifiComplete: false) }
+    }
+    #expect(watch.missing == [usb] && watch.checking == [wifi])
+    await watch.pollSnapshot([usb, wifi], history: []) { _ in .init([wifi], wifiComplete: false) }
+    #expect(watch.missing == [usb] && watch.checking.isEmpty)
 }

@@ -22,6 +22,9 @@ if [[ -e "$core/.git" ]] && revision_id=$(git -C "$core" rev-parse --short=10 HE
         revision="${revision}（含本地修改）"
     fi
 fi
+# Show the target version without presenting a development checkout as a release.
+target="v$(cat "$core/VERSION")"
+if [[ "$version" != "$target" ]]; then version="$target-dev"; fi
 /usr/bin/plutil -create xml1 "$output"
 /usr/bin/plutil -insert Version -string "$version" "$output"
 /usr/bin/plutil -insert Revision -string "$revision" "$output"

@@ -42,8 +42,20 @@ public actor SharedADBCheck {
         let port = try Self.localPort(ProcessInfo.processInfo.environment)
         // Keep blocking socket I/O off the main actor and the sampling executor.
         if clientVersion == nil { clientVersion = try await Self.protocolVersion(executable) }
-        let server = try await Task.detached(priority: .utility) { try Self.readVersion(port: port) }.value
-        if server == nil && !discovery.allowsStart(.adb) { return false }
+        // ADB can listen for several seconds before its first USB scan finishes.
+        // This also applies when the other XPin app initiated the cold start.
+        let allowStartup = discovery != .existingOnly
+        func probe() async throws -> Int? {
+            try await Task.detached(priority: .utility) {
+                try Self.readVersion(port: port, allowStartup: allowStartup)
+            }.value
+        }
+        var server = try await probe()
+        if server == nil {
+            guard discovery.allowsStart(.adb) else { return false }
+            guard !closed else { throw CancellationError() }
+            server = try await DebugHostLauncher.ensure(.adb, executable: executable, port: port, probe: probe)
+        }
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         try Self.check(server: server, client: clientVersion)
@@ -54,11 +66,11 @@ public actor SharedADBCheck {
         if let server, server != client { throw incompatible }
     }
 
-    public static func readVersion(port: UInt16) throws -> Int? {
+    public static func readVersion(port: UInt16, allowStartup: Bool = false) throws -> Int? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw incompatible }
         defer { Darwin.close(fd) }
-        var limit = timeval(tv_sec: 0, tv_usec: 500000)
+        var limit = allowStartup ? timeval(tv_sec: 5, tv_usec: 0) : timeval(tv_sec: 0, tv_usec: 500000)
         var one: Int32 = 1
         guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0,
               setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size)) == 0,

@@ -1,8 +1,8 @@
 import Foundation
 import IOKit
 
-/// Automatic searches may start a host only for a matching USB debug interface.
-/// History probes borrow an existing host. Explicit searches also cover unknown USB descriptors.
+/// Automatic and manual searches may start a host only for a matching USB debug interface.
+/// History probes borrow an existing host. Reserve explicit starts for a targeted platform operation.
 public enum DebugDiscovery: Sendable {
     case automatic, explicit, existingOnly
 
@@ -36,22 +36,29 @@ public enum DebugDiscovery: Sendable {
         return false
     }
 
-    public func hdcListArguments(bundled: Bool) async throws -> [String]? {
+    public func hdcListArguments(executable: URL, bundled: Bool) async throws -> [String]? {
         guard let port = UInt16(ProcessInfo.processInfo.environment["OHOS_HDC_SERVER_PORT"] ?? "8710"), port > 0 else {
             throw CommandError.failed("请检查 OHOS_HDC_SERVER_PORT 配置。")
         }
         let owner = await ConnectionDiagnostics.listenerName(port)
         try Task.checkCancellation()
-        return try hdcListArguments(bundled: bundled, owner: owner, usb: Self.attached)
+        let arguments = try hdcListArguments(bundled: bundled, owner: owner, usb: Self.attached)
+        if owner == nil, arguments != nil {
+            let ready = try await DebugHostLauncher.ensure(.hdc, executable: executable, port: port) {
+                await ConnectionDiagnostics.listenerName(port)
+            }
+            return try hdcListArguments(bundled: bundled, owner: ready, usb: Self.attached)
+        }
+        return arguments
     }
 
     func hdcListArguments(bundled: Bool, owner: String?, usb: (Host) -> Bool) throws -> [String]? {
-        let list = ["list", "targets", "-v"]
+        let list = (bundled ? ["-p"] : []) + ["list", "targets", "-v"]
         if let owner {
             guard owner.lowercased() == "hdc" else {
                 throw CommandError.failed("HDC 端口被其他程序使用，已跳过访问。")
             }
-            return (bundled ? ["-p"] : []) + list
+            return list
         }
         return allowsStart(.hdc, usb: usb) ? list : nil
     }

@@ -109,10 +109,10 @@ public actor WirelessADBServer {
     /// Never start, restart, pair, disconnect, or touch the default server.
     /// A connect response is not evidence of identity. Wait for a fresh scan.
     public func retry(_ link: WirelessRecovery) async {
-        guard runningID == link.session, !Task.isCancelled,
+        guard let session = link.session, runningID == session, !Task.isCancelled,
               recovering.insert(link.address).inserted else { return }
         defer { recovering.remove(link.address) }
-        _ = try? await run(on: link.session, ["connect", link.address], timeout: 2, input: nil)
+        _ = try? await run(on: session, ["connect", link.address], timeout: 2, input: nil)
     }
 
     public func run(on id: UUID, _ arguments: [String], timeout: Double, input: URL?) async throws -> String {

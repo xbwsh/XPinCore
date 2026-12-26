@@ -27,7 +27,7 @@ public extension LinkDevice { var transport: String? { nil } }
 public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
     public let platform: DevicePlatform
     public let serial: String
-    public let name: String
+    public fileprivate(set) var name: String
     public fileprivate(set) var address: String
     public var paused = false
 
@@ -73,14 +73,22 @@ public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
     }
 
     public static func advertisedAddress(serial: String, services: String, stored: String = "") -> String? {
+        guard !serial.isEmpty, serial.lowercased() != "unknown" else { return nil }
+        var legacy: Set<String> = []
         for line in services.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 3, fields[1] == "_adb-tls-connect._tcp",
-                  fields[0].hasPrefix("adb-\(serial)-") || "\(fields[0]).\(fields[1])" == stored,
-                  let candidate = fields.last, Self.isLAN(String(candidate)) else { continue }
-            return String(candidate)
+            guard fields.count >= 3, let candidate = fields.last, Self.isLAN(String(candidate)) else { continue }
+            let matches = fields[0].hasPrefix("adb-\(serial)-")
+            let known = "\(fields[0]).\(fields[1])" == stored
+            if fields[1] == "_adb-tls-connect._tcp", matches || known { return String(candidate) }
+            // A classic ADB broadcast is only an address hint. Do not switch
+            // a paired TLS session to another port. Recheck identity on attach.
+            if fields[1] == "_adb._tcp", matches,
+               known || (Self.isLAN(stored) && stored.split(separator: ":").last == candidate.split(separator: ":").last) {
+                legacy.insert(String(candidate))
+            }
         }
-        return nil
+        return legacy.count == 1 ? legacy.first : nil
     }
 
     public static func isLAN(_ address: String) -> Bool {
@@ -103,8 +111,9 @@ public enum LinkAvailability: String, Sendable {
     case usbRequired = "需要 USB 连接"
     case usbReady = "可通过 USB 找回"
     case checking = "检测中"
-    case reachable = "可尝试连接"
+    case reachable = "可连接"
     case unavailable = "暂不可达"
+    case offline = "离线"
     case unknown = "未发现"
     case waiting = "等待设备上线"
     case authorization = "等待授权"
@@ -118,7 +127,7 @@ public enum LinkAvailability: String, Sendable {
         case .usbRequired: .check
         case .usbReady, .reachable: .connect
         case .unavailable, .failed: .recheck
-        case .unknown, .waiting: .find
+        case .offline, .unknown, .waiting: .find
         case .authorization: .guide
         case .changed: .rediscover
         case .detached: .reconnect
@@ -225,6 +234,14 @@ public struct ConnectionHistory {
         return device.platform.rawValue + "/" + serial
     }
 
+    // Reuse labels only for a verified physical match, never for an IP alone.
+    public static func savedName(_ device: some DeviceCardDevice, in history: [WirelessPeer]) -> String? {
+        guard let id = sidebarIdentity(device), let peer = history.first(where: { $0.id == id }),
+              !peer.name.isEmpty, peer.name != device.platform.rawValue,
+              peer.name != device.modelCode else { return nil }
+        return peer.name
+    }
+
     public static func sidebarPeers(_ history: [WirelessPeer], displayed: [some LinkDevice]) -> [WirelessPeer] {
         let ids = Set(displayed.compactMap { sidebarIdentity($0) })
         return history.filter { !ids.contains($0.id) }
@@ -232,11 +249,8 @@ public struct ConnectionHistory {
 
     public static func status(_ peer: WirelessPeer, last: LinkAvailability?, detached: Bool) -> LinkAvailability {
         if let last, [.connecting, .checking, .authorization, .changed].contains(last) { return last }
-        if peer.address.isEmpty && last != .reachable { return .usbRequired }
-        if last == .unavailable { return .unavailable }
-        if detached || peer.paused { return .detached }
-        if peer.platform == .iPhone { return .waiting }
-        return last ?? .unknown
+        guard last == .reachable else { return .offline }
+        return detached || peer.paused ? .detached : .reachable
     }
 
     public enum Probe: Equatable {
@@ -260,13 +274,18 @@ public struct ConnectionHistory {
     }
 
     public static func merging(_ peers: [WirelessPeer], into rows: [WirelessPeer]) -> [WirelessPeer] {
-        let previous = Dictionary(rows.map { ($0.id, $0.address) }, uniquingKeysWith: { first, _ in first })
+        let previous = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         let fresh = peers.compactMap { peer -> WirelessPeer? in
             guard seen.insert(peer.id).inserted else { return nil }
             var entry = peer
             entry.paused = false
-            if entry.address.isEmpty { entry.address = previous[peer.id] ?? "" }
+            if entry.address.isEmpty { entry.address = previous[peer.id]?.address ?? "" }
+            // Don't downgrade a known phone name during a transient metadata failure.
+            if entry.platform == .iPhone, let old = previous[peer.id],
+               entry.name.range(of: #"^(iPhone|iPad)[0-9]+,[0-9]+$"#, options: .regularExpression) != nil {
+                entry.name = old.name
+            }
             return entry
         }
         return fresh + rows.filter { !seen.contains($0.id) }
@@ -282,19 +301,77 @@ public struct WirelessHistoryStore: Sendable {
         self.directory = directory
     }
 
+    private var locks: URL { directory.appendingPathComponent("HistoryLocks", isDirectory: true) }
+
+    // Keep this lease for the entire session, including pauses and recovery.
+    // A process exit releases it even if the last status snapshot is stale.
+    public func protect(_ identity: String) throws -> DeviceLease {
+        do { return try DeviceLease(identity, directory: locks, exclusive: false) }
+        catch { throw CommandError.failed("无法保护设备历史，请稍后重新连接。") }
+    }
+
+    private func deletionLease(_ id: String) throws -> DeviceLease {
+        do { return try DeviceLease(id, directory: locks, exclusive: true) }
+        catch {
+            throw CommandError.failed("设备正在使用或无法核实占用状态。请确认性能版和充电版均已断开后再忘记设备。")
+        }
+    }
+
+    public func canForget(_ peer: WirelessPeer) -> Bool {
+        (try? deletionLease(peer.id)) != nil
+    }
+
     public func load() throws -> [WirelessPeer] { try edit { _ in } }
 
     @discardableResult
     public func update(adding peers: [WirelessPeer] = [], forgetting ids: Set<String> = [],
                        importOnly: Bool = false) throws -> [WirelessPeer] {
-        try edit { rows in
+        // Hold all exclusive locks through the atomic write, including batch operations.
+        let guards = try ids.sorted().map(deletionLease)
+        defer { withExtendedLifetime(guards) {} }
+        let result = try edit { rows in
             rows.removeAll { ids.contains($0.id) }
             guard !peers.isEmpty else { return }
             if importOnly {
                 let existing = Set(rows.map(\.id))
-                rows += ConnectionHistory.merging(peers, into: []).filter { !existing.contains($0.id) }
+                rows += ConnectionHistory.merging(peers, into: []).filter {
+                    !existing.contains($0.id) && !DeviceLease.forgotten($0.id, directory: locks, since: .distantPast)
+                }
             } else {
                 rows = ConnectionHistory.merging(peers, into: rows)
+            }
+        }
+        for lease in guards { lease.markForgotten() }
+        return result
+    }
+
+    /// Drop stale search results in either client, including USB/Wi-Fi aliases.
+    /// A subsequent explicit search starts a new visibility window.
+    public func forgotten(_ device: some LinkDevice, since search: Date) -> Bool {
+        guard let id = ConnectionHistory.sidebarIdentity(device) else { return false }
+        return DeviceLease.forgotten(id, directory: locks, since: search)
+    }
+
+    // A client may have selected the phone again since the delete. Hold
+    // the same history lock until private transport teardown completes.
+    public func cleanupLease(_ device: some LinkDevice, since search: Date) -> DeviceLease? {
+        guard device.isWireless, let id = ConnectionHistory.sidebarIdentity(device),
+              let lease = try? deletionLease(id), forgotten(device, since: search),
+              let rows = try? load(), !rows.contains(where: { $0.id == id }) else { return nil }
+        return lease
+    }
+
+    /// Upgrade only legacy hardware labels for a matching device and ProductType.
+    public func restoreAppleNames(from defaults: UserDefaults) throws {
+        _ = try edit { rows in
+            for i in rows.indices where rows[i].platform == .iPhone {
+                let serial = rows[i].serial
+                guard let model = defaults.string(forKey: "iosInfo.model." + serial),
+                      model == rows[i].name,
+                      let name = defaults.string(forKey: "iosInfo.name." + serial)?
+                          .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty, !name.hasPrefix("iOS 设备") else { continue }
+                rows[i].name = name
             }
         }
     }
