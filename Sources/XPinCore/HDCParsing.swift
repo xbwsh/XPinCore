@@ -21,6 +21,25 @@ public extension HDCParsing {
         return raw
     }
 
+    /// Some versions only expose a configured port, others identify the
+    /// listening process. An unlabeled listener is not evidence of HDC.
+    static func debugPort(_ output: String, host: String) -> UInt16? {
+        var configured: UInt16?
+        var listening = Set<UInt16>()
+        for line in output.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("XPIN_HDC_PORT="), let port = UInt16(line.dropFirst("XPIN_HDC_PORT=".count)), port > 0 {
+                configured = port
+            }
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 7, fields[0].hasPrefix("tcp"), fields[5] == "LISTEN",
+                  fields.last?.hasSuffix("/hdcd") == true, let separator = fields[3].lastIndex(of: ":"),
+                  ["0.0.0.0", "::", host].contains(String(fields[3][..<separator])),
+                  let port = UInt16(fields[3][fields[3].index(after: separator)...]), port > 0 else { continue }
+            listening.insert(port)
+        }
+        return listening.count == 1 ? listening.first : configured
+    }
+
     static func wifiIPv4(_ output: String) -> String? {
         for line in output.split(whereSeparator: \.isNewline) {
             let words = line.split(whereSeparator: \.isWhitespace)

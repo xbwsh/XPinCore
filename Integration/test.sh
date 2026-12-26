@@ -40,4 +40,17 @@ for owner in XPinPerfTest XPinChargeTest; do
     test "$(grep -c private-stop calls)" = 2
     echo "PASS $owner exit preserved $other HDC and ADB"
     )
+    mkdir "$owner-move"
+    (
+    cd "$owner-move"
+    cp ../hdc .
+    touch no-usb was-connected
+    "../$owner" discover &
+    pid=$!
+    "../$other" follow
+    wait "$pid"
+    test -e moved
+    ! grep -Eq 'tconn|tmode' hdc-calls || exit 1
+    echo "PASS $owner shared new Harmony address with $other, no automatic dial or shared teardown"
+    )
 done

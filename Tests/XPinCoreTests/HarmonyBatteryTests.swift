@@ -1,0 +1,58 @@
+import Foundation
+import Testing
+@testable import XPinCore
+
+private let identity = String(repeating: "c", count: 64)
+private let base = Date(timeIntervalSince1970: 1_700_000_000)
+private let clockLine = "XPIN_CLOCK=1700000000000 +0800\r\n"
+
+private func response(_ second: Int, id: String = identity) -> String {
+    "\(id)\r\nBatteryService\nCurrent time: 2023-11-15 06:13:\(20 + second).100\ncapacity: 75 \n" +
+        "XPIN_END=\(1_700_000_000_130 + 1000 * second)\r\n"
+}
+
+@Test func delayedBatteryBurstsKeepDeviceTimingAndActualGaps() throws {
+    var stream = HarmonyBatteryStream(expected: identity, started: base.addingTimeInterval(-0.1))
+    var rows = [Date]()
+    let data = Data((clockLine + response(0) + response(1) + response(2)).utf8)
+    // A late first packet followed by several coalesced rows, with arbitrary
+    // byte boundaries. An RTT midpoint would put the third row in the future.
+    for part in [data.prefix(71), data.dropFirst(71)] {
+        try stream.receive(part, at: base.addingTimeInterval(2.22)) { rows.append($0.sampledAt) }
+    }
+    try stream.receive(Data(response(4).utf8), at: base.addingTimeInterval(4.21)) { rows.append($0.sampledAt) }
+    #expect(rows.count == 4)
+    #expect(rows.map { Int(($0.timeIntervalSince(base) * 1000).rounded()) } == [100,1100,2100,4100])
+}
+
+@Test func phoneClockOffsetDoesNotShiftIntervals() throws {
+    for skew in [-7200.0, 7200.0] {
+        let started = base.addingTimeInterval(skew)
+        var stream = HarmonyBatteryStream(expected: identity, started: started)
+        var rows = [Date]()
+        try stream.receive(Data((clockLine + response(0) + response(1)).utf8),
+                           at: started.addingTimeInterval(1.5)) { rows.append($0.sampledAt) }
+        #expect(rows.map { Int(($0.timeIntervalSince(started) * 1000).rounded()) } == [100, 1100])
+    }
+}
+
+@Test func batteryStreamRejectsWrongIdentityStaleOrInvalidClocks() throws {
+    for invalid in [response(0), response(1, id: String(repeating: "d", count: 64)),
+                    identity + "\n" + response(1), identity + "\nCurrent time: 2023-11-15 06:13:20.800\n" + response(1, id: ""),
+                    response(1, id: ""), response(1).replacingOccurrences(of: "Current time:", with: "Unknown time:"),
+                    response(1).replacingOccurrences(of: "1700000001130", with: "1700000001000"),
+                    response(8), clockLine + response(1)] {
+        var stream = HarmonyBatteryStream(expected: identity, started: base)
+        var count = 0
+        try stream.receive(Data((clockLine + response(0)).utf8), at: base.addingTimeInterval(0.3)) { _ in count += 1 }
+        #expect(throws: CommandError.self) {
+            try stream.receive(Data(invalid.utf8), at: base.addingTimeInterval(2)) { _ in count += 1 }
+        }
+        #expect(count == 1)
+    }
+    var expired = HarmonyBatteryStream(expected: identity, started: base)
+    try expired.receive(Data(clockLine.utf8), at: base) { _ in Issue.record("unexpected sample") }
+    #expect(throws: CommandError.self) {
+        try expired.receive(Data(response(0).utf8), at: base.addingTimeInterval(12)) { _ in Issue.record("stale sample") }
+    }
+}

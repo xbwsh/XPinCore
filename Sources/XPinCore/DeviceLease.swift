@@ -5,7 +5,8 @@ import Darwin
 /// Cooperating apps may read together. Restarting a debug service or removing
 /// a shared HDC transport requires exclusive access for the full command.
 public final class DeviceLease: Sendable {
-    private let descriptor: Int32
+    // Borrowed for the lifetime of this lease. Only the owner may close it.
+    let descriptor: Int32
 
     public convenience init(_ key: String, exclusive: Bool = false) throws {
         if exclusive { try CapturePresence.requireIdle(key) }
@@ -48,7 +49,12 @@ public final class DeviceLease: Sendable {
     }
 
     // Never unlink lock files. Another process may already have opened the inode.
-    deinit { Darwin.close(descriptor) }
+    deinit {
+        // A helper being spawned can still hold a duplicate until exec.
+        // End our lock now, without disturbing another reader's separate open.
+        _ = flock(descriptor, LOCK_UN)
+        Darwin.close(descriptor)
+    }
 
     public static func reading(_ physicalID: String, endpoint: String?) throws -> [DeviceLease] {
         var keys = [physicalID]

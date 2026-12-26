@@ -8,7 +8,6 @@ import XPinCore
         let hdc = HDC(executable: dir.appendingPathComponent("hdc"))
         let adb = WirelessADBServer(executable: dir.appendingPathComponent("adb"),
                                     application: UpdateProfile.application)
-        let server = try await adb.start()
         let target = "192.0.2.4:5555"
         let identity = String(repeating: "a", count: 64)
         func signal(_ name: String) throws { try Data().write(to: dir.appendingPathComponent(name)) }
@@ -25,6 +24,44 @@ import XPinCore
         let peer = WirelessPeer(local)!
         let links = LocalConnections(UpdateProfile.application == "XPinPerfTest" ? .performance : .charge, directory: dir)
         let entry = LocalConnections.Entry(local, testing: true)!
+        if CommandLine.arguments.last == "discover" {
+            try history.update(adding: [peer])
+            try signal("original")
+            try await waitFor("snapshot")
+            try signal("moved")
+            let found = try await hdc.devices()
+            let refreshed = try history.refreshHarmony(from: found, baseline: [peer])
+            precondition(found.count == 1 && refreshed.first?.address == "192.0.2.44:38457")
+            links.publish([LocalConnections.Entry(found[0], testing: true)!])
+            try signal("published")
+            try await waitFor("detached")
+            let state = try await hdc.shell(found[0].id, "bm get -u")
+            precondition(HDC.identity(from: state) == identity)
+            links.publish([])
+            return
+        }
+        if CommandLine.arguments.last == "follow" {
+            try await waitFor("original")
+            let snapshot = try history.load()
+            try signal("snapshot")
+            try await waitFor("published")
+            let current = try history.load()
+            precondition(current.first?.address == "192.0.2.44:38457" && current.first?.id == peer.id)
+            precondition(links.refreshed().candidates(current, excluding: [TestDevice]()) == current)
+            // An explicit user action still verifies a stale history card
+            // against the current phone, without owning the other client's link.
+            let address = try await hdc.reconnect(snapshot[0], known: [local])
+            let owns = await hdc.owns(address, identity: identity)
+            precondition(!owns && address == current[0].address)
+            let delayed = TestDevice(id: "192.0.2.99:5555", state: "device", transport: "Wi-Fi",
+                                 platform: .harmonyOS, hardwareSerial: identity)
+            let after = try history.refreshHarmony(from: [delayed], baseline: snapshot)
+            precondition(after == current)
+            await hdc.closeWirelessSession()
+            try signal("detached")
+            return
+        }
+        let server = try await adb.start()
         if CommandLine.arguments.last == "owner" {
             let protection = try history.protect(peer.id)
             defer { withExtendedLifetime(protection) {} }

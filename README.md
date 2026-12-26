@@ -1,6 +1,10 @@
 # XPinCore
 
-[v0.0.7](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.7) 配套 [XPinPerfTest v0.0.13](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.13) 和 [XPinChargeTest v0.0.8](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.8)，包含共享调试服务启动器、支持指定 HDC 路径的设备发现接口、连接状态协调和采样质量组件。应用静态链接核心库，普通用户只需安装相应应用。
+[v0.0.8](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.8) 配套 [XPinPerfTest v0.0.14](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.14) 和 [XPinChargeTest v0.0.9](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.9)。两款应用都内置核心库，使用时无需单独安装。
+
+鸿蒙连接由 `HarmonyClient` 统一核对设备身份、选择无线地址和管理本应用建立的 HDC 通道。查找可以更新已有设备的地址，连接仍由用户手动发起。只有明确确认 USB 转无线时才允许尝试切换调试端口。`HarmonyBatteryObservation` 保留设备采样时间，延迟到达的电量按实测时间排列。缺失、过期或身份不符的数据不会当作新读数。
+
+历史版本 [v0.0.7](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.7) 配套 [XPinPerfTest v0.0.13](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.13) 和 [XPinChargeTest v0.0.8](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.8)，包含共享调试服务启动器、支持指定 HDC 路径的设备发现接口、连接状态协调和采样质量组件。
 
 历史版本 v0.0.6 配套 [XPinChargeTest v0.0.7](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) 和 [XPinPerfTest v0.0.12](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.12)。
 

@@ -140,7 +140,7 @@ public extension WirelessPeer {
     var connectionGuide: String {
         switch platform {
         case .android: "请解锁手机并确认调试授权。无线连接需在同一局域网开启无线调试，配对失效时请用「手动连接」重新配对。"
-        case .harmonyOS: "请解锁手机并允许 HDC 调试。无线连接需开启无线调试，地址变化时请在「手动连接」输入手机当前显示的地址和端口。"
+        case .harmonyOS: "请解锁手机并允许 HDC 调试。地址变化时可接 USB 后点击「查找设备」再转无线，或在「手动连接」输入当前地址和端口。"
         case .iPhone: "请解锁 iPhone，确认与 Mac 在同一局域网。若仍未发现，请用 USB 连接并信任此电脑，在访达中启用通过 Wi-Fi 显示此 iPhone。"
         }
     }
@@ -267,10 +267,33 @@ public struct ConnectionHistory {
         }) { return .result(.authorization) }
         if peer.platform == .iPhone { return .result(.waiting) }
         guard let address = peer.endpoint(services: services) else { return .result(.unknown) }
-        if visible.contains(where: { $0.isWireless && $0.id == address && WirelessPeer($0)?.id != peer.id }) {
+        // HDC keeps Offline aliases after USB removal and tconn -remove.
+        // They say nothing about the current owner of this endpoint.
+        if visible.contains(where: { $0.isWireless && $0.id == address &&
+            !(peer.platform == .harmonyOS && $0.state == "offline") && WirelessPeer($0)?.id != peer.id }) {
             return .result(.changed)
         }
         return .endpoint(address)
+    }
+
+    /// Explicit discovery may refresh an existing address but never create a
+    /// peer or undo a local detach. Only accept one unambiguous, verified route.
+    public static func refreshingHarmony(_ history: [WirelessPeer], from rows: [some LinkDevice],
+                                         baseline: [WirelessPeer]) -> [WirelessPeer] {
+        let sources = Dictionary(grouping: rows.compactMap { row -> WirelessPeer? in
+            guard row.platform == .harmonyOS, row.isWireless, let peer = WirelessPeer(row),
+                  LinkParser.identity(from: peer.serial) == peer.serial,
+                  (try? LinkParser.address(peer.address)) == peer.address else { return nil }
+            return peer
+        }, by: \.id)
+        return history.map { peer in
+            guard let hits = sources[peer.id], let new = hits.first, new.address != peer.address,
+                  hits.allSatisfy({ $0.address == new.address }),
+                  baseline.contains(where: { $0.id == peer.id && $0.address == peer.address }) else { return peer }
+            var refreshed = peer
+            refreshed.address = new.address
+            return refreshed
+        }
     }
 
     public static func merging(_ peers: [WirelessPeer], into rows: [WirelessPeer]) -> [WirelessPeer] {
@@ -308,6 +331,15 @@ public struct WirelessHistoryStore: Sendable {
     public func protect(_ identity: String) throws -> DeviceLease {
         do { return try DeviceLease(identity, directory: locks, exclusive: false) }
         catch { throw CommandError.failed("无法保护设备历史，请稍后重新连接。") }
+    }
+
+    /// The compare-and-update runs under the same file lock as forget/connect.
+    /// A late scan cannot replace a fresher address published by the other app.
+    @discardableResult
+    public func refreshHarmony(from devices: [some LinkDevice], baseline: [WirelessPeer]) throws -> [WirelessPeer] {
+        try edit { rows in
+            rows = ConnectionHistory.refreshingHarmony(rows, from: devices, baseline: baseline)
+        }
     }
 
     private func deletionLease(_ id: String) throws -> DeviceLease {
@@ -384,6 +416,7 @@ public struct WirelessHistoryStore: Sendable {
         guard fd >= 0 else { throw CommandError.failed("无法打开历史设备锁。") }
         defer { Darwin.close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw CommandError.failed("无法更新历史设备。") }
+        defer { _ = flock(fd, LOCK_UN) }
         let file = directory.appendingPathComponent("wireless-v1.json")
         let original = fm.fileExists(atPath: file.path)
             ? try JSONDecoder().decode([WirelessPeer].self, from: Data(contentsOf: file)) : []

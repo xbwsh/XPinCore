@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import XPinCore
 
@@ -47,6 +48,52 @@ private struct PeerFixture: ListedTransport {
     var state = "device"
     var isWireless = true
     var transport: String? { isWireless ? "Wi-Fi" : "USB" }
+}
+
+@Test func harmonyOnlyTrustsDeviceReportedHDCListeners() {
+    let host = "192.0.2.8"
+    let property = "XPIN_HDC_PORT=38457"
+    let listener = "tcp 0 0 0.0.0.0:45678 0.0.0.0:* LISTEN 126/hdcd"
+    #expect(Harmony.debugPort(property, host: host) == 38457)
+    #expect(Harmony.debugPort(property + "\n" + listener, host: host) == 45678)
+    #expect(Harmony.debugPort(listener.replacingOccurrences(of: "hdcd", with: "httpd"), host: host) == nil)
+    #expect(Harmony.debugPort(listener.replacingOccurrences(of: "0.0.0.0:", with: "127.0.0.1:"), host: host) == nil)
+    for invalid in ["0", "-1", "65536", "name", "1234;ls", "Get parameter failed"] {
+        #expect(Harmony.debugPort("XPIN_HDC_PORT=" + invalid, host: host) == nil)
+    }
+}
+
+@Test func harmonyRefreshIsVerifiedAndCannotUndoDisconnectOrDeletion() throws {
+    let serial = String(repeating: "a", count: 64)
+    let old = PeerFixture(id: "192.168.2.1:5555", platform: .harmonyOS, hardwareSerial: serial)
+    let next = PeerFixture(id: "192.0.2.22:45678", platform: .harmonyOS, hardwareSerial: serial, name: "temporary")
+    var peer = try #require(WirelessPeer(old))
+    var stale = old
+    stale.state = "offline"
+    stale.hardwareSerial = nil
+    #expect(ConnectionHistory.probe(peer, services: "", visible: [stale]) == .endpoint(old.id))
+    stale.state = "device"
+    stale.hardwareSerial = String(repeating: "b", count: 64)
+    #expect(ConnectionHistory.probe(peer, services: "", visible: [stale]) == .result(.changed))
+    peer.paused = true
+    let result = ConnectionHistory.refreshingHarmony([peer], from: [next], baseline: [peer])
+    #expect(result.first?.paused == true && result.first?.address == next.id && result.first?.name == peer.name)
+    var unknown = next
+    unknown.hardwareSerial = nil
+    #expect(ConnectionHistory.refreshingHarmony([peer], from: [unknown], baseline: [peer]) == [peer])
+    #expect(ConnectionHistory.refreshingHarmony([peer], from: [old, next], baseline: [peer]) == [peer])
+
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let perf = WirelessHistoryStore(directory: folder), charge = WirelessHistoryStore(directory: folder)
+    let baseline = try perf.update(adding: [peer])
+    try charge.refreshHarmony(from: [next], baseline: baseline)
+    #expect(try perf.load().first?.address == next.id)
+    let late = PeerFixture(id: "192.0.2.11:5555", platform: .harmonyOS, hardwareSerial: serial)
+    try perf.refreshHarmony(from: [late], baseline: baseline)
+    #expect(try charge.load().first?.address == next.id)
+    try charge.update(forgetting: [peer.id])
+    #expect(try perf.refreshHarmony(from: [next], baseline: baseline).isEmpty)
 }
 
 @Test func sidebarIdentityIsSeparateFromConnectionTrust() throws {
@@ -266,6 +313,27 @@ private struct PeerFixture: ListedTransport {
     let old = try #require(WirelessPeer(PeerFixture(id: "192.168.1.8:5555")))
     #expect(charge.refreshed().usbLabel(old) == "USB · 性能已连接")
     #expect(charge.refreshed().candidates([old], excluding: [PeerFixture]()).isEmpty)
+}
+
+@Test func inheritedDescriptorCannotExtendHistoryProtection() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = WirelessHistoryStore(directory: dir)
+    let peer = try #require(WirelessPeer(PeerFixture(id: "192.168.1.2:5555")))
+    _ = try store.update(adding: [peer])
+    // Model the window between process creation and close-on-exec without
+    // a timing race. A duplicated fd shares the same open file description.
+    let inherited: Int32
+    do {
+        let reader = try store.protect(peer.id)
+        defer { withExtendedLifetime(reader) {} }
+        inherited = Darwin.dup(reader.descriptor)
+        try #require(inherited >= 0)
+        #expect(!store.canForget(peer))
+    }
+    defer { Darwin.close(inherited) }
+    #expect(store.canForget(peer))
+    #expect(try store.update(forgetting: [peer.id]).isEmpty)
 }
 
 @Test func historyProtectionSurvivesLossOfPresenceAndOneClientDisconnecting() throws {
