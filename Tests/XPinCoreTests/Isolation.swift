@@ -45,6 +45,7 @@ private struct PeerFixture: ListedTransport {
     var platform = DevicePlatform.android
     var hardwareSerial: String? = "one"
     var name = "Test"
+    var modelCode: String? = nil
     var state = "device"
     var isWireless = true
     var transport: String? { isWireless ? "Wi-Fi" : "USB" }
@@ -283,8 +284,10 @@ private struct PeerFixture: ListedTransport {
     try store.restoreAppleNames(from: defaults)
     let renamed = try #require(store.load().first)
     #expect(renamed.name == "iPhone18promax" && renamed.id == old.id && renamed.address == old.address)
+    #expect(renamed.modelCode == "iPhone19,7")
     #expect(try store.update(adding: [old]) == [renamed])
     phone.name = "新名字"
+    phone.modelCode = "iPhone19,7"
     let fresh = try #require(WirelessPeer(phone))
     try store.update(adding: [fresh])
     try store.restoreAppleNames(from: defaults)

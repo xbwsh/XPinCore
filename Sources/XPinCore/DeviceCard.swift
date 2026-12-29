@@ -2,28 +2,43 @@ import SwiftUI
 
 public protocol DeviceCardDevice: LinkDevice {
     var physicalID: String { get }
-    var modelCode: String? { get }
+}
+
+private func distinctTitle(_ title: String, id: String, serial: String?, matches: [(id: String, serial: String?)]) -> String {
+    let ids = Set(matches.map(\.id))
+    guard ids.count > 1 else { return title }
+    let ordinal = (ids.sorted().firstIndex(of: id) ?? 0) + 1
+    guard let serial else { return "\(title) #\(ordinal)" }
+    let tail = serial.suffix(8)
+    let collision = matches.contains { $0.id != id && $0.serial?.suffix(8) == tail }
+    return "\(title) · \(tail)" + (collision ? " #\(ordinal)" : "")
+}
+
+public extension WirelessPeer {
+    func cardName(among peers: [WirelessPeer]) -> String {
+        let title = cardTitle
+        let matches = peers.filter { $0.platform == platform && title.caseInsensitiveCompare($0.cardTitle) == .orderedSame }
+        let unknown = platform.isPlaceholder(name) && platform.isPlaceholder(displayModelCode ?? "")
+        return distinctTitle(title, id: id, serial: unknown ? nil : serial, matches: matches.map { ($0.id, $0.serial) })
+    }
 }
 
 public extension DeviceCardDevice {
+    var modelName: String { platform.cardTitle(name, modelCode: modelCode) }
+
     // Count visible phones, not transports, past records or previously seen devices.
     func cardName(among devices: [Self], displayName: String? = nil) -> String {
-        let title = displayName ?? name
+        let label = displayName.flatMap { platform.isPlaceholder($0) ? nil : $0 } ?? name
+        let title = platform.cardTitle(label, modelCode: modelCode)
         let matches = devices.filter { other in
             guard platform == other.platform else { return false }
-            if let code = modelCode, !code.isEmpty, let otherCode = other.modelCode, !otherCode.isEmpty {
-                return code.caseInsensitiveCompare(otherCode) == .orderedSame
-            }
-            return name.caseInsensitiveCompare(other.name) == .orderedSame
+            if physicalID == other.physicalID || title.caseInsensitiveCompare(other.modelName) == .orderedSame { return true }
+            guard let code = modelCode, !platform.isPlaceholder(code), let otherCode = other.modelCode else { return false }
+            return code.caseInsensitiveCompare(otherCode) == .orderedSame
         }
-        let ids = Set(matches.map(\.physicalID))
-        guard ids.count > 1 else { return title }
-        // A Wi-Fi endpoint is not a hardware serial. Use an ordinal when identity is unknown.
-        let ordinal = (ids.sorted().firstIndex(of: physicalID) ?? 0) + 1
-        guard let serial = cardSerial else { return "\(title) #\(ordinal)" }
-        let tail = String(serial.suffix(8))
-        let collision = matches.contains { $0.physicalID != physicalID && $0.cardSerial?.suffix(8) == tail[...] }
-        return "\(title) · \(tail)" + (collision ? " #\(ordinal)" : "")
+        let unknown = platform.isPlaceholder(label) && platform.isPlaceholder(modelCode ?? "")
+        return distinctTitle(title, id: physicalID, serial: unknown ? nil : cardSerial,
+                             matches: matches.map { ($0.physicalID, $0.cardSerial) })
     }
 
     private var cardSerial: String? {

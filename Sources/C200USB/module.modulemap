@@ -1,0 +1,4 @@
+module C200USB [system] {
+    header "Probe.h"
+    export *
+}

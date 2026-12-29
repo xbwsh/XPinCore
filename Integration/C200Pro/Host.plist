@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>local.xpin.thermal.c200</string>
+    <key>CFBundleName</key><string>XPin Thermal</string>
+    <key>CFBundleDisplayName</key><string>XPin Thermal</string>
+    <key>CFBundleExecutable</key><string>XPinThermal</string>
+    <key>XPinBuildChannel</key><string>development</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+    <key>NSCameraUsageDescription</key><string>仅从连接的 InfiRay C200 Pro 读取实时热像和温度。开启录制后保存到你选择的文件夹。</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>XPin 热像记录</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>local.xpin.xthermal</string></array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>local.xpin.xthermal</string>
+            <key>UTTypeDescription</key><string>XPin 热像记录</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>xthermal</string></array></dict>
+        </dict>
+    </array>
+</dict>
+</plist>

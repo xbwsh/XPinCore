@@ -9,6 +9,7 @@ public protocol LinkDevice {
     var id: String { get }
     var state: String { get }
     var name: String { get }
+    var modelCode: String? { get }
     var isWireless: Bool { get }
     var transport: String? { get }
     var hardwareSerial: String? { get }
@@ -21,21 +22,32 @@ public enum DevicePlatform: String, CaseIterable, Identifiable, Codable, Sendabl
     public var id: Self { self }
 }
 
-public extension LinkDevice { var transport: String? { nil } }
+public extension LinkDevice {
+    var transport: String? { nil }
+    var modelCode: String? { nil }
+}
 
 /// The v1 format remains readable. An empty address means USB only, never a dial target.
 public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
     public let platform: DevicePlatform
     public let serial: String
     public fileprivate(set) var name: String
+    public fileprivate(set) var modelCode: String?
     public fileprivate(set) var address: String
     public var paused = false
 
     public var id: String { platform.rawValue + "/" + serial }
+    public var displayModelCode: String? {
+        guard platform == .iPhone else { return modelCode }
+        return AppleModel.code(modelCode) ?? AppleModel.code(name) ?? AppleModel.cachedCode(serial)
+    }
+    public var cardTitle: String { platform.cardTitle(name, modelCode: displayModelCode) }
+
     public init?(_ device: some LinkDevice) {
         guard device.state == "device", device.isWireless else { return nil }
         platform = device.platform
         name = device.name
+        modelCode = device.modelCode
         address = device.id
         if platform == .iPhone {
             guard address.hasPrefix("wifi:"), address.count > 5 else { return nil }
@@ -50,6 +62,7 @@ public struct WirelessPeer: Identifiable, Equatable, Codable, Sendable {
         platform = device.platform
         self.serial = serial
         name = device.name
+        modelCode = device.modelCode
         address = ""
     }
 
@@ -111,6 +124,7 @@ public enum LinkAvailability: String, Sendable {
     case usbRequired = "需要 USB 连接"
     case usbReady = "可通过 USB 找回"
     case checking = "检测中"
+    case unverified = "待核实"
     case reachable = "可连接"
     case unavailable = "暂不可达"
     case offline = "离线"
@@ -125,7 +139,7 @@ public enum LinkAvailability: String, Sendable {
     public var action: HistoryAction {
         switch self {
         case .usbRequired: .check
-        case .usbReady, .reachable: .connect
+        case .usbReady, .reachable, .unverified: .connect
         case .unavailable, .failed: .recheck
         case .offline, .unknown, .waiting: .find
         case .authorization: .guide
@@ -184,7 +198,7 @@ public struct RetrySchedule {
 
 extension WirelessPeer {
     public func matches(_ query: String) -> Bool {
-        query.isEmpty || name.localizedCaseInsensitiveContains(query) ||
+        query.isEmpty || name.localizedCaseInsensitiveContains(query) || cardTitle.localizedCaseInsensitiveContains(query) ||
             platform.rawValue.localizedCaseInsensitiveContains(query) || address.localizedCaseInsensitiveContains(query)
     }
 }
@@ -230,14 +244,15 @@ public struct ConnectionHistory {
         } else {
             serial = device.hardwareSerial ?? (device.transport == "USB" ? device.id : nil)
         }
-        guard let serial, !serial.isEmpty, serial.lowercased() != "unknown" else { return nil }
+        guard let serial, !serial.isEmpty, serial.lowercased() != "unknown",
+              !serial.contains(where: \.isWhitespace) else { return nil }
         return device.platform.rawValue + "/" + serial
     }
 
     // Reuse labels only for a verified physical match, never for an IP alone.
     public static func savedName(_ device: some DeviceCardDevice, in history: [WirelessPeer]) -> String? {
         guard let id = sidebarIdentity(device), let peer = history.first(where: { $0.id == id }),
-              !peer.name.isEmpty, peer.name != device.platform.rawValue,
+              !peer.platform.isPlaceholder(peer.name),
               peer.name != device.modelCode else { return nil }
         return peer.name
     }
@@ -247,10 +262,66 @@ public struct ConnectionHistory {
         return history.filter { !ids.contains($0.id) }
     }
 
+    // A listing can outlive its shell. Leave the saved card available for a
+    // verified reconnect, without assigning its name or serial to this address.
+    private static func unresolved(_ device: some LinkDevice, at peer: WirelessPeer) -> Bool {
+        device.platform == peer.platform && device.state == "device" && device.isWireless &&
+            !peer.address.isEmpty && device.id == peer.address && sidebarIdentity(device) == nil
+    }
+
+    // Forgetting the history card should not expose its previously hidden listing.
+    // Discard only this search result, never use an address to disconnect a phone.
+    public static func forgottenListings<D: LinkDevice>(_ listings: [D], previous: [WirelessPeer],
+                                                        current: [WirelessPeer]) -> [D] {
+        let retained = Set(current.map(\.id))
+        let removed = previous.filter { !retained.contains($0.id) }
+        guard !removed.isEmpty else { return [] }
+        return listings.filter { row in removed.contains { unresolved(row, at: $0) } }
+    }
+
+    /// Presentation only. Keep the original USB and Wi-Fi rows for connection
+    /// choices, capture guards and transport cleanup.
+    public static func sidebarCandidates<D: LinkDevice>(_ available: [D], active: [D], history: [WirelessPeer]) -> [D] {
+        let attached = Set(active.compactMap { sidebarIdentity($0) })
+        var rows: [D] = []
+        var positions: [String: Int] = [:]
+        func rank(_ row: D) -> (Int, Int) {
+            (row.state == "device" ? 2 : row.state == "unauthorized" ? 1 : 0, row.isWireless ? 1 : 0)
+        }
+        for row in available {
+            guard let id = sidebarIdentity(row) else {
+                if !history.contains(where: { unresolved(row, at: $0) }) { rows.append(row) }
+                continue
+            }
+            if attached.contains(id) || (row.state == "offline" && history.contains { $0.id == id }) { continue }
+            if let index = positions[id] {
+                if rank(row) > rank(rows[index]) { rows[index] = row }
+            } else {
+                positions[id] = rows.count
+                rows.append(row)
+            }
+        }
+        return rows
+    }
+
     public static func status(_ peer: WirelessPeer, last: LinkAvailability?, detached: Bool) -> LinkAvailability {
-        if let last, [.connecting, .checking, .authorization, .changed].contains(last) { return last }
+        if let last, [.connecting, .checking, .authorization, .changed, .unverified].contains(last) { return last }
         guard last == .reachable else { return .offline }
         return detached || peer.paused ? .detached : .reachable
+    }
+
+    public static func sidebarStatus(_ peer: WirelessPeer, last: LinkAvailability?, listed: Bool, detached: Bool,
+                                     visible: [some LinkDevice]) -> LinkAvailability {
+        if let last, last == .connecting || last == .checking { return last }
+        // A live identity mismatch takes precedence over a passive address match.
+        let occupants = visible.filter {
+            $0.platform == peer.platform && $0.isWireless && $0.state == "device" && $0.id == peer.address
+        }
+        if occupants.compactMap({ sidebarIdentity($0) }).contains(where: { $0 != peer.id }) { return .changed }
+        if occupants.contains(where: { unresolved($0, at: peer) }) { return .unverified }
+        let reachable = listed && last != .changed && last != .authorization
+        let recent = last == .unverified ? nil : last
+        return status(peer, last: reachable ? .reachable : recent, detached: detached)
     }
 
     public enum Probe: Equatable {
@@ -269,10 +340,12 @@ public struct ConnectionHistory {
         guard let address = peer.endpoint(services: services) else { return .result(.unknown) }
         // HDC keeps Offline aliases after USB removal and tconn -remove.
         // They say nothing about the current owner of this endpoint.
-        if visible.contains(where: { $0.isWireless && $0.id == address &&
-            !(peer.platform == .harmonyOS && $0.state == "offline") && WirelessPeer($0)?.id != peer.id }) {
+        let occupants = visible.filter { $0.platform == peer.platform && $0.isWireless && $0.id == address &&
+            !(peer.platform == .harmonyOS && $0.state == "offline") }
+        if occupants.contains(where: { !unresolved($0, at: peer) && WirelessPeer($0)?.id != peer.id }) {
             return .result(.changed)
         }
+        if occupants.contains(where: { unresolved($0, at: peer) }) { return .result(.unverified) }
         return .endpoint(address)
     }
 
@@ -304,10 +377,11 @@ public struct ConnectionHistory {
             var entry = peer
             entry.paused = false
             if entry.address.isEmpty { entry.address = previous[peer.id]?.address ?? "" }
-            // Don't downgrade a known phone name during a transient metadata failure.
-            if entry.platform == .iPhone, let old = previous[peer.id],
-               entry.name.range(of: #"^(iPhone|iPad)[0-9]+,[0-9]+$"#, options: .regularExpression) != nil {
-                entry.name = old.name
+            if let old = previous[peer.id] {
+                if entry.platform.isPlaceholder(entry.modelCode ?? "") { entry.modelCode = old.modelCode }
+                let fallback = entry.platform.isPlaceholder(entry.name) || entry.name == entry.modelCode ||
+                    (entry.platform == .iPhone && AppleModel.code(entry.name) != nil)
+                if fallback && !old.platform.isPlaceholder(old.name) { entry.name = old.name }
             }
             return entry
         }
@@ -402,7 +476,8 @@ public struct WirelessHistoryStore: Sendable {
                       model == rows[i].name,
                       let name = defaults.string(forKey: "iosInfo.name." + serial)?
                           .trimmingCharacters(in: .whitespacesAndNewlines),
-                      !name.isEmpty, !name.hasPrefix("iOS 设备") else { continue }
+                      !DevicePlatform.iPhone.isPlaceholder(name) else { continue }
+                rows[i].modelCode = model
                 rows[i].name = name
             }
         }

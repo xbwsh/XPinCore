@@ -62,7 +62,101 @@ private struct CardPhone: DeviceCardDevice {
     var modelCode: String? = "25079RPDCC"
     var state = "device"
     var isWireless = false
-    var physicalID: String { hardwareSerial ?? id }
+    var transport: String? { isWireless ? "Wi-Fi" : "USB" }
+    var physicalID: String { ConnectionHistory.sidebarIdentity(self) ?? id }
+}
+
+@Test func unverifiedWirelessListingKeepsOnlyTheHistoryAction() throws {
+    let wifi = CardPhone(id: "192.168.1.12:5555", hardwareSerial: "unit", isWireless: true)
+    let peer = try #require(WirelessPeer(wifi))
+    var raw = wifi
+    raw.hardwareSerial = nil
+    raw.name = "25079RPDCC"
+    let candidates = ConnectionHistory.sidebarCandidates([raw], active: [], history: [peer])
+    #expect(candidates.isEmpty)
+    #expect(ConnectionHistory.sidebarPeers([peer], displayed: candidates) == [peer])
+    #expect(ConnectionHistory.probe(peer, services: "", visible: [raw]) == .result(.unverified))
+    #expect(ConnectionHistory.sidebarStatus(peer, last: .reachable, listed: true, detached: false, visible: [raw]) == .unverified)
+    #expect(ConnectionHistory.sidebarStatus(peer, last: .connecting, listed: true, detached: false, visible: [raw]) == .connecting)
+    #expect(ConnectionHistory.sidebarStatus(peer, last: .unverified, listed: false, detached: false, visible: [CardPhone]()) == .offline)
+    #expect(LinkAvailability.unverified.action == .connect)
+    #expect(ConnectionHistory.savedName(raw, in: [peer]) == nil)
+    #expect(WirelessPeer.verified(raw) == nil)
+    #expect(ConnectionHistory.sidebarCandidates([raw], active: [], history: []).count == 1)
+    let otherPort = CardPhone(id: "192.168.1.12:45678", isWireless: true)
+    #expect(ConnectionHistory.sidebarCandidates([otherPort], active: [], history: [peer]).count == 1)
+    var harmony = raw
+    harmony.platform = .harmonyOS
+    #expect(ConnectionHistory.sidebarCandidates([harmony], active: [], history: [peer]).count == 1)
+    #expect(ConnectionHistory.probe(peer, services: "", visible: [harmony]) == .endpoint(peer.address))
+    let discarded = ConnectionHistory.forgottenListings([raw, harmony, otherPort], previous: [peer], current: [])
+    #expect(discarded.map(\.platform) == [.android] && discarded.first?.id == peer.address)
+    raw.hardwareSerial = "replacement"
+    #expect(ConnectionHistory.sidebarCandidates([raw], active: [], history: [peer]).count == 1)
+    #expect(ConnectionHistory.sidebarPeers([peer], displayed: [raw]) == [peer])
+    #expect(ConnectionHistory.probe(peer, services: "", visible: [raw]) == .result(.changed))
+    #expect(ConnectionHistory.sidebarStatus(peer, last: .reachable, listed: true, detached: false, visible: [raw]) == .changed)
+    #expect(ConnectionHistory.forgottenListings([raw], previous: [peer], current: []).isEmpty)
+    #expect(ConnectionHistory.savedName(raw, in: [peer]) == nil)
+}
+
+@Test func labelsSurviveIncompleteMetadataWithoutCrossingDevices() throws {
+    for (platform, name, model) in [(DevicePlatform.android, "REDMI K90 Pro Max", "25102RKBEC"),
+                                    (.harmonyOS, "HUAWEI Mate 90 Pro Max 典藏版", "CMM-AL10"),
+                                    (.iPhone, "自定义名称", "iPhone19,7")] {
+        let phone = CardPhone(id: platform == .iPhone ? "wifi:one" : "192.168.1.11:5555", platform: platform,
+                              hardwareSerial: "one", name: name, modelCode: model, isWireless: true)
+        let old = try #require(WirelessPeer(phone))
+        var incomplete = phone
+        incomplete.name = platform.rawValue
+        incomplete.modelCode = nil
+        let generic = try #require(WirelessPeer(incomplete))
+        #expect(ConnectionHistory.merging([generic], into: [old]) == [old])
+        incomplete.name = model
+        let code = try #require(WirelessPeer(incomplete))
+        #expect(ConnectionHistory.merging([code], into: [old]) == [old])
+        #expect(ConnectionHistory.savedName(incomplete, in: [old]) == name)
+        incomplete.name = "新名称"
+        let renamed = try #require(WirelessPeer(incomplete))
+        #expect(ConnectionHistory.merging([renamed], into: [old]).first?.name == "新名称")
+    }
+    let data = Data(#"[{"platform":"Android","serial":"abc","name":"Old","address":"192.168.1.1:5555","paused":false}]"#.utf8)
+    let legacy = try JSONDecoder().decode([WirelessPeer].self, from: data)
+    #expect(legacy.first?.name == "Old" && legacy.first?.modelCode == nil)
+}
+
+@Test func appleCardsUseModelBeforeAddingAnIdentifier() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("iPhone19,7", forKey: "iosInfo.model.ABC11111111")
+    #expect(AppleModel.cachedCode("ABC11111111", defaults: defaults) == "iPhone19,7")
+    #expect(AppleModel.cachedCode("DEF11111111", defaults: defaults) == nil)
+    let first = CardPhone(id: "wifi:ABC11111111", platform: .iPhone, name: "iPhone", modelCode: "iPhone19,7", isWireless: true)
+    let second = CardPhone(id: "wifi:DEF22222222", platform: .iPhone, name: "iPhone", modelCode: "iPhone19,2", isWireless: true)
+    let pair = [first, second]
+    let firstName = first.cardName(among: pair)
+    let secondName = second.cardName(among: pair)
+    #expect(["iPhone 18 Pro Max", "iPhone19,7"].contains(firstName))
+    #expect(["iPhone 18 Pro", "iPhone19,2"].contains(secondName))
+    let usb = CardPhone(id: "ABC11111111", platform: .iPhone, name: "iPhone", modelCode: "iPhone19,7")
+    let grouped = ConnectionHistory.sidebarCandidates([usb, first, second], active: [], history: [])
+    #expect(grouped.map(\.id) == pair.map(\.id))
+    #expect(ConnectionHistory.sidebarCandidates(pair, active: [usb], history: []).map(\.id) == [second.id])
+    var unknown = first, other = second
+    unknown.modelCode = nil
+    other.modelCode = nil
+    #expect(unknown.cardName(among: [unknown, other]) == "iPhone（机型待识别） #1")
+    #expect(other.cardName(among: [unknown, other]) == "iPhone（机型待识别） #2")
+    other.modelCode = first.modelCode
+    #expect(first.cardName(among: [first, other]) == firstName + " · 11111111")
+    let saved = try #require(WirelessPeer(first))
+    let anotherModel = try #require(WirelessPeer(second))
+    let sameModel = try #require(WirelessPeer(other))
+    #expect(saved.cardName(among: [saved, anotherModel]) == firstName)
+    #expect(saved.cardName(among: [saved, sameModel]) == firstName + " · 11111111")
+    #expect(sameModel.cardName(among: [saved, sameModel]) == firstName + " · 22222222")
+    #expect(saved.matches(firstName))
 }
 
 @Test func cardNamesReflectOnlyVisiblePhysicalDevices() {

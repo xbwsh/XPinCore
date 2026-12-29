@@ -22,6 +22,10 @@ for n in XPinPerfTest XPinChargeTest; do
     )
 done
 cd "$work"
+# Both clients must see the same locks, isolated from other suites using the
+# same simulated HDC identity and from the user's running applications.
+export CFFIXED_USER_HOME="$work/home"
+mkdir -p "$CFFIXED_USER_HOME"
 for owner in XPinPerfTest XPinChargeTest; do
     other=XPinChargeTest
     if [[ "$owner" == "$other" ]]; then other=XPinPerfTest; fi

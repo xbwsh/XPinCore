@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.library(name: "XPinCore", type: .static, targets: ["XPinCore"])],
     targets: [
-        .target(name: "XPinCore"),
+        .systemLibrary(name: "C200USB"),
+        .target(name: "XPinCore", dependencies: ["C200USB"]),
         .testTarget(name: "XPinCoreTests", dependencies: ["XPinCore"])
     ]
 )

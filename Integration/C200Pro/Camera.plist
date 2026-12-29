@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.xpin.c200probe</string>
+    <key>CFBundleName</key><string>XPin C200 Pro</string>
+    <key>NSCameraUsageDescription</key>
+    <string>从所选 InfiRay C200 Pro 的 USB 相机接口读取实时温度，开启录制时保存热像和温度数据。</string>
+</dict>
+</plist>

@@ -19,15 +19,17 @@ extension HistoryAction {
 
 public struct HistoryCard: View {
     let peer: WirelessPeer
+    let title: String
     let status: LinkAvailability
     let usbStatus: String?
     let blocked: Bool
     let perform: (HistoryAction) -> Void
     let forget: () -> Void
 
-    public init(_ peer: WirelessPeer, status: LinkAvailability, usbStatus: String? = nil, blocked: Bool,
+    public init(_ peer: WirelessPeer, among peers: [WirelessPeer] = [], status: LinkAvailability, usbStatus: String? = nil, blocked: Bool,
                 perform: @escaping (HistoryAction) -> Void, forget: @escaping () -> Void) {
         self.peer = peer
+        self.title = peer.cardName(among: peers)
         self.status = status
         self.usbStatus = usbStatus
         self.blocked = blocked
@@ -39,22 +41,20 @@ public struct HistoryCard: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(peer.name)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1).minimumScaleFactor(0.95).truncationMode(.tail)
+            DeviceCardTitle(title)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help(peer.name)
+                .help(title == peer.name || peer.platform.isPlaceholder(peer.name) ? title : title + " · " + peer.name)
             HStack(spacing: 4) {
                 Text(peer.platform.rawValue + " ·").foregroundStyle(XPin.muted).fixedSize()
                 Text(status == .offline ? usbStatus ?? status.rawValue : status.rawValue)
                     .minimumScaleFactor(0.9)
                     .foregroundStyle(status == .reachable || status == .usbReady ? XPin.brand : XPin.muted)
-                    .help(peer.connectionGuide)
+                    .help(status == .unverified ? "调试通道仍在列表中，但手机尚未返回设备标识。点击连接可重新核实。" : peer.connectionGuide)
                 Spacer(minLength: 0)
                 if status.action == .busy {
                     ProgressView().controlSize(.mini)
                         .frame(width: 52, height: 23)
-                        .accessibilityLabel(status.rawValue + peer.name)
+                        .accessibilityLabel(status.rawValue + title)
                 } else {
                     let action = status.action
                     let style = action.presentation
@@ -72,10 +72,10 @@ public struct HistoryCard: View {
                     }
                     .buttonStyle(.plain).foregroundStyle(style.color)
                     .disabled(blocked)
-                    .accessibilityLabel(style.title + peer.name)
-                    .help(style.title + " · " + peer.name)
+                    .accessibilityLabel(style.title + title)
+                    .help(style.title + " · " + title)
                 }
-                ForgetDeviceButton(peer, blocked: blocked || status.action == .busy, forget: forget)
+                ForgetDeviceButton(peer, title: title, blocked: blocked || status.action == .busy, forget: forget)
             }
             .font(.system(size: 10, weight: .medium)).lineLimit(1)
         }
@@ -90,6 +90,7 @@ public struct HistoryCard: View {
 
 public struct ForgetDeviceButton: View {
     private let peer: WirelessPeer
+    private let title: String
     private let blocked: Bool
     private let forget: () -> Void
     private let store = WirelessHistoryStore()
@@ -97,8 +98,9 @@ public struct ForgetDeviceButton: View {
     @CardState private var confirming = false
     @CardState private var denied = false
 
-    public init(_ peer: WirelessPeer, blocked: Bool = false, forget: @escaping () -> Void) {
+    public init(_ peer: WirelessPeer, title: String? = nil, blocked: Bool = false, forget: @escaping () -> Void) {
         self.peer = peer
+        self.title = title ?? peer.cardTitle
         self.blocked = blocked
         self.forget = forget
     }
@@ -118,14 +120,14 @@ public struct ForgetDeviceButton: View {
         .buttonStyle(.plain).foregroundStyle(XPin.muted)
         .disabled(blocked || !allowed)
         .help(allowed ? "忘记设备" : "设备使用中，请先在性能版和充电版断开连接。")
-        .accessibilityLabel(allowed ? "忘记\(peer.name)" : "\(peer.name) 已受保护，暂时无法忘记")
+        .accessibilityLabel(allowed ? "忘记\(title)" : "\(title) 已受保护，暂时无法忘记")
         .task(id: peer.id) {
             while !Task.isCancelled {
                 allowed = store.canForget(peer)
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
-        .alert("忘记「\(peer.name)」？", isPresented: $confirming) {
+        .alert("忘记「\(title)」？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
             Button("忘记设备", role: .destructive) { if !blocked && check() { forget() } }
         } message: {

@@ -10,9 +10,11 @@ extension EnvironmentValues {
     }
 }
 
+enum SidebarPage: Int { case devices, records, analysis }
 struct SidebarTabs: View {
-    @Binding var records: Bool
+    @Binding var page: SidebarPage
     let count: Int
+    let hasAnalysis: Bool
     @Namespace private var selection
     @Environment(\.xpinGlass) private var glass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -20,30 +22,32 @@ struct SidebarTabs: View {
     var body: some View {
         if #available(macOS 26, *), glass {
             HStack(spacing: 2) {
-                tab(false, "设备", icon: "iphone")
-                tab(true, "记录  \(count)", icon: "clock")
+                tab(.devices, "设备", icon: "iphone")
+                tab(.records, "记录 \(count)", icon: "clock")
+                if hasAnalysis { tab(.analysis, "分析", icon: "chart.xyaxis.line") }
             }
             .background {
                 // Keep the labels outside the glass compositing layer.
                 GlassEffectContainer {
                     GeometryReader { proxy in
-                        let width = (proxy.size.width - 2) / 2
+                        let width = hasAnalysis ? (proxy.size.width - 4) / 3 : (proxy.size.width - 2) / 2
                         Color.clear.frame(width: width, height: proxy.size.height)
                             .glassEffect(.regular.tint(XPin.brand.opacity(0.12)), in: Capsule())
                             .glassEffectID("sidebarSelection", in: selection)
                             .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
-                            .offset(x: records ? width + 2 : 0)
+                            .offset(x: CGFloat(page.rawValue) * (width + 2))
                     }
                 }
                 .allowsHitTesting(false)
             }
             .padding(3)
             .background(Color.primary.opacity(0.055), in: Capsule())
-            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: records)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: page)
         } else {
-            Picker("侧栏", selection: $records) {
-                Text("设备").tag(false)
-                Text("记录  \(count)").tag(true)
+            Picker("侧栏", selection: $page) {
+                Text("设备").tag(SidebarPage.devices)
+                Text("记录 \(count)").tag(SidebarPage.records)
+                if hasAnalysis { Text("分析").tag(SidebarPage.analysis) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -52,14 +56,16 @@ struct SidebarTabs: View {
     }
 
     @available(macOS 26, *)
-    private func tab(_ target: Bool, _ title: String, icon: String) -> some View {
-        let selected = records == target
-        return Button { records = target } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                Text(title).lineLimit(1).monospacedDigit()
+    private func tab(_ target: SidebarPage, _ title: String, icon: String) -> some View {
+        let selected = page == target
+        return Button { page = target } label: {
+            HStack(spacing: hasAnalysis ? 4 : 6) {
+                if !hasAnalysis || target != .records || count < 100 {
+                    Image(systemName: icon)
+                }
+                Text(title).lineLimit(1).monospacedDigit().minimumScaleFactor(0.82)
             }
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: hasAnalysis ? 12 : 13, weight: .semibold))
             .foregroundStyle(selected ? XPin.brand : XPin.muted)
             .frame(maxWidth: .infinity, minHeight: 30)
             .contentShape(Capsule())

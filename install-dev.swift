@@ -2,9 +2,11 @@ import Darwin
 import Foundation
 
 let files = FileManager.default
-let identifiers = [
-    "XPinPerfTest.app": "local.xpinperftest.monitor",
-    "XPinChargeTest.app": "com.xpin.chargetest"
+// Keep the archive names understood by older updaters. Finder uses the installed filename.
+let products: [(archive: String, installed: String, identifier: String)] = [
+    ("XPinPerfTest.app", "XPin PerfTest.app", "local.xpinperftest.monitor"),
+    ("XPinChargeTest.app", "XPin ChargeTest.app", "com.xpin.chargetest"),
+    ("XPin Thermal.app", "XPin Thermal.app", "local.xpin.thermal.c200")
 ]
 
 func validate(_ app: URL, identifier: String) throws {
@@ -23,11 +25,20 @@ struct InstallError: LocalizedError {
 }
 
 func install(_ source: URL, in folder: URL) throws {
-    let name = source.lastPathComponent
-    guard let identifier = identifiers[name] else { throw InstallError("未知应用 \(name)") }
+    let input = source.lastPathComponent
+    guard let product = products.first(where: { $0.archive == input || $0.installed == input }) else {
+        throw InstallError("未知应用 \(input)")
+    }
+    let (archive, name, identifier) = product
     try validate(source, identifier: identifier)
     let target = folder.appendingPathComponent(name)
+    let legacy = folder.appendingPathComponent(archive)
+    let migrating = archive != name && files.fileExists(atPath: legacy.path)
     let replacing = files.fileExists(atPath: target.path)
+    guard !(migrating && replacing) else {
+        throw InstallError("\(folder.path) 中同时存在 \(archive) 和 \(name)，请确认保留哪一份。")
+    }
+    if migrating { try validate(legacy, identifier: identifier) }
     if replacing { try validate(target, identifier: identifier) }
 
     // Stage on the destination volume so the verified bundle can be swapped atomically.
@@ -48,8 +59,19 @@ func install(_ source: URL, in folder: URL) throws {
     guard check.terminationStatus == 0 else { throw InstallError("\(name) 签名校验失败") }
 
     if replacing { try validate(target, identifier: identifier) }
-    guard renamex_np(staged.path, target.path, UInt32(replacing ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
-        throw InstallError("无法安装到 \(target.path)（\(String(cString: strerror(errno)))）")
+    if migrating {
+        try validate(legacy, identifier: identifier)
+        guard renamex_np(legacy.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw InstallError("无法将 \(archive) 更名为 \(name)（\(String(cString: strerror(errno)))）")
+        }
+    }
+    let flags = UInt32(replacing || migrating ? RENAME_SWAP : RENAME_EXCL)
+    guard renamex_np(staged.path, target.path, flags) == 0 else {
+        let reason = String(cString: strerror(errno))
+        if migrating && renamex_np(target.path, legacy.path, UInt32(RENAME_EXCL)) != 0 {
+            throw InstallError("安装失败（\(reason)），旧版保留在 \(target.path)")
+        }
+        throw InstallError("无法安装到 \(target.path)（\(reason)）")
     }
     print("开发版已同步到 \(target.path)，正在运行的应用需重新打开后生效。")
 }

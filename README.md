@@ -1,22 +1,40 @@
 # XPinCore
 
-[v0.0.8](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.8) 配套 [XPinPerfTest v0.0.14](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.14) 和 [XPinChargeTest v0.0.9](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.9)。两款应用都内置核心库，使用时无需单独安装。
+[v0.0.9](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.9) 配套 [XPinPerfTest v0.0.15](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.15) 和 [XPinChargeTest v0.0.10](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.10)。两款应用都内置核心库，使用时无需单独安装。
 
 鸿蒙连接由 `HarmonyClient` 统一核对设备身份、选择无线地址和管理本应用建立的 HDC 通道。查找可以更新已有设备的地址，连接仍由用户手动发起。只有明确确认 USB 转无线时才允许尝试切换调试端口。`HarmonyBatteryObservation` 保留设备采样时间，延迟到达的电量按实测时间排列。缺失、过期或身份不符的数据不会当作新读数。
+
+历史版本 [v0.0.8](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.8) 配套 [XPinPerfTest v0.0.14](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.14) 和 [XPinChargeTest v0.0.9](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.9)。
 
 历史版本 [v0.0.7](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.7) 配套 [XPinPerfTest v0.0.13](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.13) 和 [XPinChargeTest v0.0.8](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.8)，包含共享调试服务启动器、支持指定 HDC 路径的设备发现接口、连接状态协调和采样质量组件。
 
 历史版本 v0.0.6 配套 [XPinChargeTest v0.0.7](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) 和 [XPinPerfTest v0.0.12](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.12)。
 
-为 XPinPerfTest 和 XPinChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
+为 XPin PerfTest 和 XPin ChargeTest 提供 macOS 13+ 公共组件。Swift Package 使用静态链接。Rust 的 Bonjour 源码由两个原生助手分别编译。无需部署共享进程。
 
 ## 后台测试和设备发现
 
 CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理。DebugDiscovery 根据本机 USB 调试接口及已有服务决定是否启动 ADB 或 HDC。DiscoveryTasks 在退出前取消当前应用的扫描，保留共享服务。
 
+`ConnectionHistory.sidebarCandidates` 按平台和完整设备标识合并侧栏卡片，保留原始通道供连接和采集使用。只有地址匹配时，历史卡片显示「待核实」，连接前仍需验证身份。手动查找通过 `devices --list-only --models` 在现有 usbmuxd 通道读取 ProductType，机型名称来自 macOS 本机的型号表。后台轮询仍使用轻量列表。
+
+## 本地分析
+
+`AnalysisWorkspace` 管理只读记录快照、可取消的导入队列、多设备选择与用时区间。应用将各自的原始记录转换为 `AnalysisRun`，核心库不访问应用的历史数据库，也不启动采集。旧客户端可以继续使用双标签侧栏。
+
+`AnalysisImport` 读取 CSV、TSV 和 XLSX。工作簿通过系统 unzip 读取指定 XML 成员，按行解析。Data_v4 解析函数在系统 JavaScriptCore 中运行，工作簿内容只作为输入数据。兼容 XPin 旧单表、分页逐帧表、性能狗报表、旧版电量和 POWER-Z 明细。无需 Excel、Node.js 或服务器。
+
+`AnalysisSummary` 使用真实时间戳和选区内的原始样本，图表为性能而精简的点集不参与统计。空缺和实测零分别处理。整机放电与 USB 输入分开，独立测试不会拼接。运行 `./spm.sh test` 可验证时间跳变、采样段、百分比格式、逐帧 Low、充电节点、功率积分与导入取消。两款客户端的 `./scripts/test.sh` 还会验证本地记录和导出回读。
+
+## C200 Pro 热像
+
+`ThermalSession` 管理每场测试选用的测温框和采集状态。性能、充电和独立上位机复用本机布局，可同时读取一台 InfiRay C200 Pro。首次启用时需允许相机访问。每帧保留完整温度矩阵和各框统计，分析时可以沿原有测试曲线回看热像。使用和验证方法见 [热像采集与回放](Integration/C200Pro/README.md)。
+
 ## 本地开发
 
-运行 `./update-dev.sh` 依次构建并安装两款开发版。只更新一款时，在对应应用仓库运行 `./scripts/build-app.sh --dev`。两种方式均保留各自的 `dist/` 产物，通过 `install-dev.swift` 将校验过的应用同步到 `/Applications`。仅替换标识匹配的同名开发版。命令遇错停止，已成功安装的应用保留。运行中的应用不会被强制退出，结束测试后重新打开即可。无参数的正式版构建不会安装。
+运行 `./update-dev.sh` 依次构建并安装两款开发版。只更新一款时，在对应应用仓库运行 `./scripts/build-app.sh --dev`。两种方式均保留各自的 `dist/` 产物，通过 `install-dev.swift` 将校验过的应用同步到 `/Applications`。仅替换标识匹配的开发版。命令遇错停止，已成功安装的应用保留。运行中的应用不会被强制退出，结束测试后重新打开即可。无参数的正式版构建不会安装。需要先单独验证时用 `./scripts/build-app.sh --local-dev`，签名后的开发版保存在本项目的 `.build/Local.noindex/`，已安装的应用和发布产物保持不变。
+
+在「应用程序」中显示为 `XPin PerfTest.app` 和 `XPin ChargeTest.app`。首次安装前请退出旧版，安装器会迁移原来连写的文件名。如果新旧两份同时存在，安装器会保留两份并提示处理。更新 ZIP 内的目录、可执行文件和历史记录路径继续使用原名。独立热像上位机可用 `./Integration/C200Pro/build-host.sh --dev` 安装到 `/Applications/XPin Thermal.app`。
 
 同级放置 XPinCore、XPinPerfTest、XPinChargeTest 三个目录。应用的 scripts/build-app.sh 和 scripts/test.sh 通过 link.sh 使用独立的 SwiftPM 构建目录。Xcode 工程引用同级本地包。spm.sh 在混装旧版私有接口的 Command Line Tools 上使用工具链自带的公开接口，不修改系统文件。
 

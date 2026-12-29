@@ -469,22 +469,23 @@ public enum UpdateInstaller<Profile: UpdateConfiguration> {
     public static func installBlockReason() -> String? {
         let bundleURL = Bundle.main.bundleURL
         let path = bundleURL.path
+        let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? Profile.application
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if path.hasPrefix("/Volumes/") {
-            return "当前是从磁盘映像或只读卷运行，请先把 \(Profile.application) 拖到「应用程序」文件夹后再更新。"
+            return "当前是从磁盘映像或只读卷运行，请先把 \(displayName) 拖到「应用程序」文件夹后再更新。"
         }
         if path.contains("/AppTranslocation/") {
-            return "系统正从临时挂载位置运行 \(Profile.application)，请先把应用移到「应用程序」文件夹并重新打开。"
+            return "系统正从临时挂载位置运行 \(displayName)，请先把应用移到「应用程序」文件夹并重新打开。"
         }
         let protected: [(String, String)] = [
             ("Desktop", "桌面"), ("Documents", "文稿"), ("Downloads", "下载"),
         ]
         for (folder, name) in protected where path.hasPrefix(home + "/" + folder + "/") {
-            return "当前应用位于「\(name)」目录，macOS 会限制自动替换。请把 \(Profile.application) 拖到「应用程序」文件夹后再更新。"
+            return "当前应用位于「\(name)」目录，macOS 会限制自动替换。请把 \(displayName) 拖到「应用程序」文件夹后再更新。"
         }
         let parent = bundleURL.deletingLastPathComponent()
         if !FileManager.default.isWritableFile(atPath: parent.path) {
-            return "没有写入 \(parent.path) 的权限，无法自动替换应用。请把 \(Profile.application) 移到有写权限的位置（如「应用程序」）后重试。"
+            return "没有写入 \(parent.path) 的权限，无法自动替换应用。请把 \(displayName) 移到有写权限的位置（如「应用程序」）后重试。"
         }
         return nil
     }

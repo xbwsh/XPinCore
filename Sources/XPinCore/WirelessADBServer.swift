@@ -21,7 +21,16 @@ public actor WirelessADBServer {
     private let application: String
     private let executable: URL
     private var session: Session?
-    private var clients: [UUID: Task<String, Error>] = [:]
+    private struct Client: Sendable {
+        let cancel: @Sendable () -> Void
+        let drain: @Sendable () async -> Void
+
+        init<Output: Sendable>(_ task: Task<Output, Error>) {
+            cancel = { task.cancel() }
+            drain = { _ = await task.result }
+        }
+    }
+    private var clients: [UUID: Client] = [:]
     private var stopping: Task<Void, Never>?
     private var closed = false
 
@@ -116,14 +125,26 @@ public actor WirelessADBServer {
     }
 
     public func run(on id: UUID, _ arguments: [String], timeout: Double, input: URL?) async throws -> String {
+        try await withClient(on: id, arguments) { executable, args in
+            try await Subprocess.run(executable, args, timeout: timeout, input: input, environment: Self.environment)
+        }
+    }
+
+    public func readExactly(on id: UUID, _ arguments: [String], byteCount: Int, timeout: Double) async throws -> Data {
+        try await withClient(on: id, arguments) { executable, args in
+            try await Subprocess.readExactly(executable, args, byteCount: byteCount, timeout: timeout,
+                                             environment: Self.environment)
+        }
+    }
+
+    private func withClient<Output: Sendable>(
+        on id: UUID, _ arguments: [String], operation: @escaping @Sendable (URL, [String]) async throws -> Output
+    ) async throws -> Output {
         try Task.checkCancellation()
         guard let server = session, runningID == id else { throw CancellationError() }
         let request = UUID()
-        let client = Task {
-            try await Subprocess.run(executable, server.arguments + arguments, timeout: timeout,
-                                     input: input, environment: Self.environment)
-        }
-        clients[request] = client
+        let client = Task { try await operation(executable, server.arguments + arguments) }
+        clients[request] = Client(client)
         defer { clients.removeValue(forKey: request) }
         let output = try await withTaskCancellationHandler {
             try await client.value
@@ -144,7 +165,7 @@ public actor WirelessADBServer {
             // Drain clients before removing the listener. Otherwise a late
             // adb command can spawn a replacement server on the old socket.
             for client in pending { client.cancel() }
-            for client in pending { _ = await client.result }
+            for client in pending { await client.drain() }
             let process = server.process
             if process.isRunning { process.terminate() }
             for _ in 0..<40 where process.isRunning { try? await Task.sleep(for: .milliseconds(25)) }

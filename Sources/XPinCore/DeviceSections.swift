@@ -117,7 +117,7 @@ struct SidebarDeviceSummary {
     }
 }
 
-/// The two tabs own presentation state only. Active readers live in the clients.
+/// The tabs own presentation state only. Active readers live in the clients.
 public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
     private let devices: SidebarDeviceSummary
     private let live: Int
@@ -133,6 +133,8 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
     private let savedRow: (Item) -> Saved
     private let tools: () -> Tools
     @Binding private var showHistory: Bool
+    @Binding private var showAnalysis: Bool
+    private let analysis: AnalysisSidebar?
     @AppStorage("sidebar.historyExpanded") private var expanded = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SidebarState private var previousCount = 0
@@ -145,6 +147,7 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
     public init(connected: Int, checking: Int, pending: Int = 0, peers: [WirelessPeer], live: Int,
                 saved: [SidebarRecord<Item>], selection: UUID? = nil, message: String,
                 showHistory: Binding<Bool>, onShowDevices: @escaping () -> Void = {},
+                showAnalysis: Binding<Bool> = .constant(false), analysis: AnalysisSidebar? = nil,
                 @ViewBuilder online: @escaping () -> Online,
                 @ViewBuilder peer: @escaping (WirelessPeer) -> Peer,
                 @ViewBuilder browser: @escaping () -> Browser,
@@ -158,6 +161,8 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
         self.selection = selection
         self.message = message
         _showHistory = showHistory
+        _showAnalysis = showAnalysis
+        self.analysis = analysis
         self.onShowDevices = onShowDevices
         onlineRows = online
         peerRow = peer
@@ -167,16 +172,23 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
         self.tools = tools
     }
 
+    private var page: SidebarPage {
+        showAnalysis && analysis != nil ? .analysis : (records ? .records : .devices)
+    }
+
     public var body: some View {
         VStack(spacing: 12) {
-            SidebarTabs(records: $records, count: saved.count)
+            SidebarTabs(page: Binding(get: { page }, set: { target in
+                showAnalysis = target == .analysis
+                if target != .analysis { records = target == .records }
+            }), count: saved.count, hasAnalysis: analysis != nil)
                 .padding(.horizontal, 2)
 
             ZStack(alignment: .top) {
-                if records {
+                if page != .devices {
                     VStack(spacing: 12) {
                         if live > 0 {
-                            Button { records = false } label: {
+                            Button { records = false; showAnalysis = false } label: {
                                 HStack {
                                     Image(systemName: "waveform")
                                     Text("\(live) 台设备正在采集")
@@ -187,7 +199,7 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                                 .padding(9).background(XPin.brand.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
                             }.buttonStyle(.plain).help("返回设备查看采集任务")
                         }
-                        recordList
+                        if showAnalysis, let analysis { analysis } else { recordList }
                     }
                     .transition(.opacity)
                 } else {
@@ -202,9 +214,9 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                     .transition(.opacity)
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: records)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: page)
         }
-        .onChange(of: records) { if !$0 { onShowDevices() } }
+        .onChange(of: page) { if $0 == .devices { onShowDevices() } }
         .onChange(of: saved.isEmpty) { empty in
             if empty { query = ""; device = nil; status = nil }
         }

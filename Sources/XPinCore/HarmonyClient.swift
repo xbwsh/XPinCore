@@ -88,6 +88,14 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         return try await run(["-t", key, "shell", command], timeout: timeout)
     }
 
+    /// Keep lossless image data off disk and preserve binary line endings.
+    public nonisolated func shellData(_ key: String, _ command: String, length: ClosedRange<Int>,
+                                      timeout: Double) async throws -> Data {
+        guard !key.isEmpty, !key.hasPrefix("-") else { throw CommandError.failed("无效的 HDC 设备标识。") }
+        let args = (bundled ? ["-p"] : []) + ["-t", key, "shell", command]
+        return try await Subprocess.readBinary(executable, args, length: length, timeout: timeout)
+    }
+
     public func batteryReadings(_ key: String, expected: String) throws -> AsyncThrowingStream<HarmonyBatteryObservation, Error> {
         try Task.checkCancellation()
         guard !closed, Self.identity(from: expected) == expected else { throw CancellationError() }
@@ -160,7 +168,8 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         var device = target
         if !nameOnly { device.hardwareSerial = Self.identity(from: output) }
         device.modelCode = fields["const.product.model"]
-        device.model = fields["const.product.name"] ?? device.modelCode
+        device.model = fields["const.product.name"].flatMap { DevicePlatform.harmonyOS.isPlaceholder($0) ? nil : $0 }
+            ?? device.modelCode
         if nameOnly { return device }
         let system = fields["const.product.os.dist.name"] ?? DevicePlatform.harmonyOS.rawValue
         if let version = fields["const.product.os.dist.version"] {
@@ -191,6 +200,11 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
                         var result = (try? await self.describe(device, nameOnly: nameOnly)) ?? device
                         if !nameOnly, result.hardwareSerial == nil, discovery != .existingOnly {
                             result.hardwareSerial = try? await self.verifiedIdentity(device.id)
+                        }
+                        if includeNames, !nameOnly, result.model == nil, !Task.isCancelled,
+                           let labels = try? await self.describe(device, nameOnly: true) {
+                            result.model = labels.model
+                            result.modelCode = labels.modelCode
                         }
                         return (index, result)
                     }
