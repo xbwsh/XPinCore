@@ -6,14 +6,15 @@ public enum AnalysisKind: String, Sendable {
     var title: String { self == .performance ? "性能分析" : "充电分析" }
     var metrics: [AnalysisMetric] {
         switch self {
-        case .performance: return [.fps, .low, .power, .cpu, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin]
+        case .performance: return [.fps, .low, .power, .cpu, .appCPU, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin]
         case .charging: return [.level, .usbPower, .voltage, .current, .zoneMax, .zoneMean, .zoneMin]
         }
     }
 }
 
 public enum AnalysisMetric: String, Sendable, CaseIterable {
-    case fps = "帧率", low = "1% Low", power = "整机功耗", cpu = "应用 CPU"
+    case fps = "帧率", low = "1% Low", power = "整机功耗"
+    case cpu = "整机 CPU", appCPU = "应用 CPU"
     case temperature = "电池温度", frameTime = "帧间隔"
     case level = "电量", usbPower = "USB 功率", voltage = "USB 电压", current = "USB 电流"
 
@@ -25,7 +26,7 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
         switch self {
         case .fps, .low: return "FPS"
         case .power, .usbPower: return "W"
-        case .level, .cpu: return "%"
+        case .level, .cpu, .appCPU: return "%"
         case .temperature, .zoneMax, .zoneMean, .zoneMin: return "℃"
         case .voltage: return "V"
         case .current: return "A"
@@ -37,7 +38,7 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
         switch self {
         case .voltage, .current: return 3
         case .level: return 0
-        case .fps, .low, .cpu, .temperature, .zoneMax, .zoneMean, .zoneMin: return 1
+        case .fps, .low, .cpu, .appCPU, .temperature, .zoneMax, .zoneMean, .zoneMin: return 1
         default: return 2
         }
     }
@@ -46,7 +47,7 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
         guard value.isFinite else { return false }
         switch self {
         case .level: return (0...100).contains(value)
-        case .fps, .low, .power, .cpu, .voltage: return (0...1_000_000).contains(value)
+        case .fps, .low, .power, .cpu, .appCPU, .voltage: return (0...1_000_000).contains(value)
         case .frameTime: return value > 0 && value <= 86_400_000
         case .temperature, .zoneMax, .zoneMean, .zoneMin: return (-273.15...1_000).contains(value)
         case .current, .usbPower: return abs(value) <= 1_000_000

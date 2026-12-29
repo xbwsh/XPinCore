@@ -1,8 +1,10 @@
 # XPinCore
 
-[v0.0.9](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.9) 配套 [XPinPerfTest v0.0.15](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.15) 和 [XPinChargeTest v0.0.10](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.10)。两款应用都内置核心库，使用时无需单独安装。
+[v0.0.10](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.10) 配套 [XPinPerfTest v0.0.16](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.16) 和 [XPinChargeTest v0.0.11](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.11)。两款应用都内置核心库，使用时无需单独安装。
 
 鸿蒙连接由 `HarmonyClient` 统一核对设备身份、选择无线地址和管理本应用建立的 HDC 通道。查找可以更新已有设备的地址，连接仍由用户手动发起。只有明确确认 USB 转无线时才允许尝试切换调试端口。`HarmonyBatteryObservation` 保留设备采样时间，延迟到达的电量按实测时间排列。缺失、过期或身份不符的数据不会当作新读数。
+
+历史版本 [v0.0.9](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.9) 配套 [XPinPerfTest v0.0.15](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.15) 和 [XPinChargeTest v0.0.10](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.10)。
 
 历史版本 [v0.0.8](https://github.com/xbwsh/XPinCore/releases/tag/v0.0.8) 配套 [XPinPerfTest v0.0.14](https://github.com/xbwsh/XPinPerfTest/releases/tag/v0.0.14) 和 [XPinChargeTest v0.0.9](https://github.com/xbwsh/XPinChargeTest/releases/tag/v0.0.9)。
 
@@ -25,6 +27,8 @@ CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理�
 `AnalysisImport` 读取 CSV、TSV 和 XLSX。工作簿通过系统 unzip 读取指定 XML 成员，按行解析。Data_v4 解析函数在系统 JavaScriptCore 中运行，工作簿内容只作为输入数据。兼容 XPin 旧单表、分页逐帧表、性能狗报表、旧版电量和 POWER-Z 明细。无需 Excel、Node.js 或服务器。
 
 `AnalysisSummary` 使用真实时间戳和选区内的原始样本，图表为性能而精简的点集不参与统计。空缺和实测零分别处理。整机放电与 USB 输入分开，独立测试不会拼接。运行 `./spm.sh test` 可验证时间跳变、采样段、百分比格式、逐帧 Low、充电节点、功率积分与导入取消。两款客户端的 `./scripts/test.sh` 还会验证本地记录和导出回读。
+
+性能分析使用 `.cpu` 表示整机 CPU，`.appCPU` 表示应用 CPU。每瓦帧率只在选区内实测点或连续段有交集时计算，刷新虚线不算连续采样。充电 CSV 按 USB 端口和采样段分别判断连续性，导入旧表时会提示含混的采样间隔。
 
 ## C200 Pro 热像
 
@@ -49,7 +53,7 @@ CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理�
 
 - WirelessHistoryStore 在同一用户的 `~/Library/Application Support/XPinCore/wireless-v1.json` 中保存已验证的 USB 和无线设备。仅使用过 USB 的设备地址为空，再次插线会保留已有无线地址。按平台和设备标识去重，持锁合并变更并原子替换文件。配对码、断开状态、活动连接和测试数据不共享。断开只对当前应用生效，忘记设备对两边生效。
 - AndroidLink 和 WirelessPeer 负责重连时的地址选择和身份校验。查找不会批量连接，历史重连不会重启手机调试服务。LinkPicker、HistoryCard 和连接按钮由两个应用共用。
-- 每个 WirelessADBServer 只持有自身实例创建的进程与私有套接字。默认 ADB 服务先检查版本，避免不兼容的客户端重启共用服务。
+- 每个 WirelessADBServer 只持有自身实例创建的进程与私有套接字。调用 ADB 命令行前仍须通过 SharedADBCheck.validate 严格核对版本。XPin PerfTest 用 SharedADBCheck.direct 获取协议 39 或 41 的 SharedADBHost，直接查询设备、读取 shell、传输专用文件和访问设备缓存。该接口不会授予在共享端口调用命令行客户端的权限。
 - CapturePresence 通过 Bonjour 的 _xpin-cap._udp 在 local. 域内发布每次采集的随机会话标识、带会话盐的设备标识摘要、测试类型、协议版本和心跳序号。只做状态发现，不接受远程操作。每 5 秒更新，接收端按本地时钟在 18 秒后清除失联状态。采集停止或暂停时撤下服务。发现结果未经身份认证，不能用作授权或跨机强一致锁。未收到消息不代表一定空闲。
 - DeviceLease 独占操作先读取局域网状态快照。启动头两秒、检测明确不可用或匹配到其他采集时，不重启手机调试服务或移除 HDC 通道。并行读取无需等待状态检测。
 - DeviceLease 使用当前用户目录内的文件锁，按设备身份和无线主机区分。多个读者可以共存，切换调试模式、移除自建 HDC 通道需要独占访问。对方使用时保留 HDC 通道，不追踪或强制结束其他进程。进程退出时系统释放锁，锁文件不保存设备标识明文。旧版及第三方应用不参与本协议。

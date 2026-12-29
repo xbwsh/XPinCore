@@ -6,6 +6,30 @@ import Testing
 private enum Android: ADBParsing {}
 private enum Harmony: HDCParsing {}
 
+@Test func wirelessPayloadRequiresIdentityFromTheSameShell() async throws {
+    let body = "level: 15\nstatus: 2\n"
+    let value = try await Android.verifiedRead("dumpsys battery", serial: "original") { command in
+        #expect(command.contains("getprop ro.serialno"))
+        #expect(command.hasSuffix("\ndumpsys battery"))
+        return "XPIN_SERIAL=original\r\n" + body
+    }
+    #expect(value == body)
+    for reply in [body, "XPIN_SERIAL=original", "XPIN_SERIAL=\n" + body, "XPIN_SERIAL=unknown\n" + body,
+                  "XPIN_SERIAL=other\n" + body, body + "XPIN_SERIAL=original\n"] {
+        await #expect(throws: ADBIdentityError.self) {
+            try await Android.verifiedRead("dumpsys battery", serial: "original") { _ in reply }
+        }
+    }
+    for serial in [nil, "", "unknown", "two lines\n"] {
+        await #expect(throws: CommandError.self) {
+            try await Android.verifiedRead("dumpsys battery", serial: serial) { _ in
+                Issue.record("unverified connection was used")
+                return ""
+            }
+        }
+    }
+}
+
 @Test func usbNamesRequireAnUnambiguousSerial() {
     let usb = AndroidUSBNames(entries: [
         ("pad", " REDMI K Pad "), ("phone", "Android"), ("other", "Pixel 9"),

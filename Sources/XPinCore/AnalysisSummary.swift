@@ -78,12 +78,26 @@ public struct AnalysisSummary: Sendable {
         }
         let fps = run.points(.fps, in: range)
         let power = run.points(.power, in: range)
-        if let watts = stats[.power]?.average, watts > 0,
-           let a = fps.first, let b = fps.last, let c = power.first, let d = power.last,
-           a.time <= d.time, c.time <= b.time, let average = stats[.fps]?.average {
+        if let watts = stats[.power]?.average, watts > 0, let average = stats[.fps]?.average,
+           Self.overlap(fps, power) {
             fpsPerWatt = average / watts
         } else { fpsPerWatt = nil }
         charge = run.kind == .charging ? ChargeMilestones(run, range: range) : nil
+    }
+
+    // Walk both sorted streams once. An isolated observation covers just its
+    // timestamp. Only a continuous link with both ends selected covers a span.
+    private static func overlap(_ a: ArraySlice<AnalysisPoint>, _ b: ArraySlice<AnalysisPoint>) -> Bool {
+        func start(_ points: ArraySlice<AnalysisPoint>, _ i: Int) -> Double {
+            i > points.startIndex && points[i].link == .continuous ? points[i - 1].time : points[i].time
+        }
+        var i = a.startIndex, j = b.startIndex
+        while i < a.endIndex && j < b.endIndex {
+            if a[i].time < start(b, j) { i += 1 }
+            else if b[j].time < start(a, i) { j += 1 }
+            else { return true }
+        }
+        return false
     }
 }
 

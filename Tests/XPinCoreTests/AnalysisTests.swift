@@ -35,9 +35,73 @@ private func parse(_ raw: String, kind: AnalysisKind = .charging) throws -> Anal
     #expect(part.stats[.fps]?.average == 55)
     #expect(part.stats[.fps]?.deviation == 5)
     #expect(part.fpsPerWatt == 22)
-    #expect(all.stats[.cpu]?.minimum == 0)
+    #expect(all.stats[.appCPU]?.minimum == 0)
+    #expect(all.stats[.cpu] == nil)
     #expect(AnalysisSummary(run, range: 3...3).fpsPerWatt == nil)
     #expect(run.traces[.power]?.count == 2)
+}
+
+@Test func totalAndAppCPUHaveIndependentColumnsAndLabels() throws {
+    let system = try parse("time,TotalCPU[%]\n0,0\n1000,28.5%", kind: .performance)
+    #expect(system.traces[.cpu]?.map(\.value) == [0, 28.5])
+    #expect(system.traces[.appCPU] == nil)
+    let app = try parse("time,应用 CPU[%]\n0,5\n1000,0", kind: .performance)
+    #expect(app.traces[.appCPU]?.map(\.value) == [5, 0])
+    #expect(app.traces[.cpu] == nil)
+    let both = try parse("""
+        Data_v4
+        Num,time,AppCPU[%],BTemp[℃],整机 CPU[%],Notes
+        1,0,4,30,20,
+        2,1000,,31,21,剪辑接点
+        3,2000,0,32,,
+        5,3000,8,33,22,
+        """, kind: .performance)
+    #expect(both.traces[.cpu]?.map(\.value) == [20, 21, 22])
+    #expect(both.traces[.appCPU]?.map(\.value) == [4, 0, 8])
+    #expect(both.traces[.temperature]?.map(\.value) == [30, 31, 32, 33])
+    #expect(both.traces[.temperature]?.map(\.link) == [.gap, .gap, .continuous, .gap])
+    #expect(AnalysisSummary(both).stats[.cpu]?.average == 21)
+    #expect(AnalysisSummary(both).stats[.appCPU]?.average == 4)
+    #expect(AnalysisMetric.cpu.rawValue == "整机 CPU")
+    #expect(AnalysisMetric.appCPU.rawValue == "应用 CPU")
+    #expect(AnalysisKind.performance.metrics.contains(.appCPU))
+}
+
+@Test func efficiencyRequiresAnObservedOverlapInsideTheSelection() throws {
+    let separated = try parse("""
+        time,FPS,Power[W]
+        0,60,
+        1000,60,
+        50000,,4
+        51000,,4
+        100000,60,
+        101000,60,
+        """, kind: .performance)
+    #expect(AnalysisSummary(separated).fpsPerWatt == nil)
+    func ratio(_ fps: AnalysisTrace, _ power: AnalysisTrace, _ range: ClosedRange<Double>? = nil) throws -> Double? {
+        let run = try AnalysisRun(kind: .performance, title: "A", detail: "", duration: 10, traces: [fps, power])
+        return AnalysisSummary(run, range: range).fpsPerWatt
+    }
+    var fps = AnalysisTrace(.fps), power = AnalysisTrace(.power)
+    fps.append(50, at: 0)
+    fps.append(70, at: 1, split: true)
+    power.append(3, at: 0.4)
+    power.append(5, at: 0.6)
+    #expect(try ratio(fps, power) == nil)
+    fps.append(60, at: 2)
+    power.append(4, at: 1.5, split: true)
+    #expect(try ratio(fps, power) == 15) // a point inside a continuous span
+    #expect(try ratio(fps, power, 1.1...2) == nil) // do not borrow the point at 1
+    power.append(4, at: 2)
+    #expect(try ratio(fps, power, 2...2) == 15)
+    var visual = AnalysisTrace(.power)
+    visual.append(4, at: 0.5)
+    visual.append(4, at: 3, verifiedRefresh: true)
+    #expect(try ratio(fps, visual) == nil)
+    var shifted = AnalysisTrace(.power)
+    shifted.append(4, at: 0.75)
+    shifted.append(4, at: 1.25)
+    #expect(try ratio(fps, shifted) == 15)
 }
 
 @Test func projectionBatchesKeepFractionalTimeAndZeros() throws {
@@ -188,6 +252,36 @@ private func parse(_ raw: String, kind: AnalysisKind = .charging) throws -> Anal
     #expect(s.stats[.voltage]?.average == 5 && s.stats[.current]?.average == 2)
     #expect(s.stats[.usbPower]?.gaps == 3)
     #expect(s.stats[.level] == nil && s.charge?.to100 == nil)
+}
+
+@Test func chargingCadenceRespectsLocalSegmentsAndFlagsAmbiguousLegacyFiles() throws {
+    let legacy = try parse("""
+        测试用时_s,USB功率_W,采样段
+        0,5,1
+        0.1,5,1
+        0.4,5,1
+        0.7,5,1
+        0.8,5,1
+        """)
+    let stats = try #require(AnalysisSummary(legacy).stats[.usbPower])
+    #expect(abs(stats.measuredSeconds - 0.2) < 1e-8)
+    #expect(stats.gaps == 2)
+    #expect(legacy.notes.contains { $0.contains("推断") })
+    let mixed = try parse("""
+        测试用时_s,USB功率_W,采样段,USB端口
+        0,5,1,A
+        0.1,5,1,A
+        0.2,5,1,A
+        0.3,5,1,A
+        0.4,5,2,A
+        1.4,5,2,A
+        1.5,5,2,B
+        2.5,5,2,B
+        """)
+    let local = try #require(AnalysisSummary(mixed).stats[.usbPower])
+    #expect(abs(local.measuredSeconds - 2.3) < 1e-8)
+    #expect(local.gaps == 2)
+    #expect(!mixed.notes.contains { $0.contains("推断") })
 }
 
 @Test func noMeasurementFromUnsupportedColumnsOrBrokenClock() throws {

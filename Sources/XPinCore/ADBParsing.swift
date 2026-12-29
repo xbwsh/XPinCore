@@ -3,6 +3,11 @@ import IOKit
 
 public protocol ADBParsing {}
 
+/// Distinguish a reused or unverified transport from a single unavailable metric.
+public struct ADBIdentityError: LocalizedError {
+    public var errorDescription: String? { "Android 设备身份已变化或无法确认，已忽略本次读数。" }
+}
+
 // Read only the registry metadata. Discovery must not open a USB interface or run adb shell.
 public struct AndroidUSBNames {
     private var names: [String: String] = [:]
@@ -69,6 +74,25 @@ public extension ADBParsing {
         return nil
     }
 
+    /// A restarted daemon can reuse both a TCP address and a transport ID.
+    /// Read the identity and payload on one device shell, without an extra round trip.
+    static func verifiedRead(_ command: String, serial: String?,
+                             run: @Sendable (String) async throws -> String) async throws -> String {
+        guard let serial, !serial.isEmpty, serial.lowercased() != "unknown",
+              !serial.contains(where: \.isWhitespace) else {
+            throw CommandError.failed("无法核实 Android 设备身份，请重新查找设备。")
+        }
+        let result = try await run("""
+            printf 'XPIN_SERIAL=%s\\n' "$(getprop ro.serialno 2>/dev/null)"
+            \(command)
+            """)
+        guard let end = result.firstIndex(where: \.isNewline),
+              result[..<end] == "XPIN_SERIAL=\(serial)" else {
+            throw ADBIdentityError()
+        }
+        return String(result[result.index(after: end)...])
+    }
+
     static func marketingName(from output: String) -> String? {
         var values: [String: String] = [:]
         for line in output.split(separator: "\n") {
@@ -106,8 +130,13 @@ public extension ADBParsing {
     }
 
     static func mdnsWirelessAddresses(_ output: String, excluding: Set<String> = [], requireTLS: Bool = false) -> [String] {
+        mdnsWirelessServices(output, excluding: excluding, requireTLS: requireTLS).map(\.address)
+    }
+
+    static func mdnsWirelessServices(_ output: String, excluding: Set<String> = [],
+                                     requireTLS: Bool = false) -> [(name: String, address: String)] {
         var seen = Set<String>()
-        var addresses: [String] = []
+        var services: [(String, String)] = []
         for line in output.split(separator: "\n") {
             let fields = line.split(whereSeparator: { $0.isWhitespace })
             guard fields.count >= 3 else { continue }
@@ -118,9 +147,9 @@ public extension ADBParsing {
             let service = "\(fields[0]).\(fields[1])"
             guard address.contains(":"), !excluding.contains(service),
                   !isExcluded(address, excluding: excluding) else { continue }
-            if seen.insert(address).inserted { addresses.append(address) }
+            if seen.insert(address).inserted { services.append((service, address)) }
         }
-        return addresses
+        return services
     }
 
     static func wifiIPv4(_ output: String) -> String? {

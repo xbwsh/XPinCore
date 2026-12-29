@@ -33,6 +33,26 @@ private struct Phone: LinkDevice {
     #expect(!conflict.report.contains("private-name"))
 }
 
+@Test func sharedADBDiagnosticsRespectTheAccessMethod() throws {
+    let owner = "adb6738640040062014138"
+    for name in ["adb", "ADB", owner] { #expect(ConnectionDiagnostics.isADBListener(name)) }
+    for name in ["", "ad", "adb-helper", "adbd", "adbx3", "adb١", "adb3.py", "adb123456789012345678901"] {
+        #expect(!ConnectionDiagnostics.isADBListener(name))
+    }
+    let server = try SharedADBCheck.version(Array("OKAY00040027".utf8))
+    #expect(server == 39)
+    #expect(throws: CommandError.self) { try SharedADBCheck.check(server: server, client: 41) }
+    for reply in ["FAIL00040027", "OKAY0004+027", "OKAY00040000", "OKAY0004zzzz", "OKAY0004002"] {
+        #expect(throws: CommandError.self) { try SharedADBCheck.version(Array(reply.utf8)) }
+    }
+    for version in [39, 41, 42, 38] {
+        let row = ConnectionDiagnostics.comparison(client: 41, server: version, port: 5037, local: owner, directADB: true)
+        #expect((row.level == .ok) == [39, 41].contains(version))
+        #expect(row.detail.contains("服务端协议 \(version)"))
+        #expect(!row.report.contains(owner))
+    }
+}
+
 @Test func discoveryReportIsAnonymous() {
     let check = ConnectionDiagnostics(adb: nil, hdc: nil, helper: nil, wireless: nil,
                                       scanned: [Phone(state: "unauthorized"), Phone(state: "offline")],

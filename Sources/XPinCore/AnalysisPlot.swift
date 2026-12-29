@@ -106,7 +106,7 @@ struct AnalysisScale {
             switch metric {
             case .fps, .low: minSpan = max(4, maxValue * 0.08)
             case .level: minSpan = 10
-            case .cpu, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin: minSpan = 2
+            case .cpu, .appCPU, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin: minSpan = 2
             case .power, .usbPower: minSpan = max(0.2, maxValue * 0.08)
             case .current, .voltage: minSpan = 0.1
             }

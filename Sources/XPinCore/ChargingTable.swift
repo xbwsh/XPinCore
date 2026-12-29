@@ -159,23 +159,36 @@ final class ChargingTable {
     func result() throws -> AnalysisRun {
         guard recognized else { throw AnalysisError("缺少时间和电量或 USB 测量列，支持旧版电量 CSV、POWER-Z 明细和带表头的工作表") }
         var watts = AnalysisTrace(.usbPower), volts = AnalysisTrace(.voltage), amps = AnalysisTrace(.current)
-        // The older XPin meter exported at 10 Hz. Use its tighter continuity
-        // threshold only when the actual same-segment cadence supports it.
-        let differences = zip(meter, meter.dropFirst()).compactMap { a,b -> Double? in
-            guard a.port == b.port, a.segment == b.segment, b.time > a.time else { return nil }
-            return b.time - a.time
-        }.sorted()
-        let limit = !differences.isEmpty && differences[differences.count / 2] < 0.18 ? 0.18 : 1.5
-        var previous: Meter?
-        for (i, p) in meter.enumerated() {
-            let cut = breaks.contains(i) || previous?.segment != p.segment || previous?.port != p.port ||
-                wallBreak(p.wall, after: previous?.wall, limit: limit)
-            watts.append(p.power, at: p.time, split: cut, maxGap: limit)
-            volts.append(p.voltage, at: p.time, split: cut, maxGap: limit)
-            amps.append(p.current, at: p.time, split: cut, maxGap: limit)
-            previous = p
+        // Never bridge an explicit boundary. Older files may omit breaks
+        // within a segment. Estimate cadence locally so another port or
+        // recording period cannot change the threshold for this one.
+        var first = 0, inferred = false
+        while first < meter.count {
+            var end = first + 1, fast = 0, positive = 0
+            while end < meter.count, !breaks.contains(end),
+                  meter[end].port == meter[first].port, meter[end].segment == meter[first].segment {
+                let dt = meter[end].time - meter[end - 1].time
+                if dt > 0 {
+                    positive += 1
+                    if dt <= 0.180001 { fast += 1 }
+                }
+                end += 1
+            }
+            // At a tie use the tighter limit to avoid integrating lost ticks.
+            // Allow one microsecond for the precision of exported timestamps.
+            let limit = fast > 0 && fast * 2 >= positive ? 0.180001 : 1.500001
+            if positive > 0 && (meter[first].segment.isEmpty || (fast > 0 && fast < positive)) { inferred = true }
+            for i in first..<end {
+                let p = meter[i]
+                let cut = i == first || wallBreak(p.wall, after: meter[i - 1].wall, limit: limit)
+                watts.append(p.power, at: p.time, split: cut, maxGap: limit)
+                volts.append(p.voltage, at: p.time, split: cut, maxGap: limit)
+                amps.append(p.current, at: p.time, split: cut, maxGap: limit)
+            }
+            first = end
         }
         var notes: [String] = []
+        if inferred { notes.append("电表采样间隔由时间戳推断，缺测可能影响积分") }
         if elapsed == nil { notes.append("按原表时钟计算用时") }
         if skipped > 0 { notes.append("\(skipped) 行时间无效，已跳过") }
         if levels.points.isEmpty { notes.append("无电量读数") }

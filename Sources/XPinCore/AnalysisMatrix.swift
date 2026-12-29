@@ -55,7 +55,7 @@ private extension AnalysisSummary {
             if available.contains(.power) {
                 number("平均功耗", "W", watts?.average, 2, "有效整机放电功耗读数的算术平均")
                 if available.contains(.fps) {
-                    number("每瓦帧率", "FPS/W", fpsPerWatt, 2, "所选时段内的平均帧率除以平均功耗，两项须有重叠时间")
+                    number("每瓦帧率", "FPS/W", fpsPerWatt, 2, "选区平均帧率除以平均功耗，两项的实测点或连续采样段须有重叠")
                 }
                 number("峰值功耗", "W", watts?.maximum)
             }
@@ -63,7 +63,9 @@ private extension AnalysisSummary {
                 number("最低帧率", "FPS", fps?.minimum)
                 number("最高帧率", "FPS", fps?.maximum)
             }
-            if available.contains(.cpu) { number("平均应用 CPU", "%", stats[.cpu]?.average, 1) }
+            for metric in [AnalysisMetric.cpu, .appCPU] where available.contains(metric) {
+                number("平均" + metric.rawValue, metric.unit, stats[metric]?.average, metric.precision)
+            }
             if available.contains(.temperature) { number("最高电池温度", "℃", stats[.temperature]?.maximum, 1) }
             count(.fps)
             count(.power)

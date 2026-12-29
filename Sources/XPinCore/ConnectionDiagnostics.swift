@@ -44,15 +44,17 @@ public struct ConnectionDiagnostics: Sendable {
     private let hdc: URL?
     private let helper: URL?
     private let wireless: WirelessADBServer?
+    private let directADB: Bool
     private let discovery: [DevicePlatform: DiagnosticRow]
     var snapshot: [DiagnosticRow] { DevicePlatform.allCases.compactMap { discovery[$0] } }
 
     public init<D: LinkDevice>(adb: URL?, hdc: URL?, helper: URL?, wireless: WirelessADBServer?,
-                               scanned: [D]?, visible: [D], incomplete: Set<DevicePlatform>) {
+                               scanned: [D]?, visible: [D], incomplete: Set<DevicePlatform>, directADB: Bool = false) {
         self.adb = adb
         self.hdc = hdc
         self.helper = helper
         self.wireless = wireless
+        self.directADB = directADB
         guard let scanned else {
             discovery = [:]
             return
@@ -131,9 +133,20 @@ public struct ConnectionDiagnostics: Sendable {
         return (name, "\(name) · PID \(pid)  " + (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    static func comparison(client: Int, server: Int, port: UInt16, local: String) -> DiagnosticRow {
+    static func isADBListener(_ name: String) -> Bool {
+        // Some tools unpack adb with a numeric temporary-file suffix.
+        let name = name.lowercased()
+        return name.hasPrefix("adb") && name.utf8.count <= 23 && name.utf8.dropFirst(3).allSatisfy { (48...57).contains($0) }
+    }
+
+    static func comparison(client: Int, server: Int, port: UInt16, local: String, directADB: Bool = false) -> DiagnosticRow {
         let match = client == server
         let versions = "客户端协议 \(client) · 服务端协议 \(server)"
+        if directADB {
+            let supported = SharedADBHost.supports(server)
+            let detail = supported ? "，可直接共用现有服务，不会重启。" : "，暂不支持此服务协议，已保留现有连接。"
+            return .init(supported ? .ok : .error, "共享 ADB · \(port)", versions + detail, local: local)
+        }
         return .init(match ? .ok : .error, "共享 ADB · \(port)",
                      versions + (match ? "，可共享。" : "，版本不兼容。请使用兼容的 ADB，保留现有测试连接。"), local: local)
     }
@@ -149,7 +162,7 @@ public struct ConnectionDiagnostics: Sendable {
         guard let owner = await Self.listener(port) else {
             return rows + [.init(.info, title, "未发现可见监听进程，可能未启动或权限受限。已跳过协议探测。")]
         }
-        if owner.name.lowercased() != "adb" {
+        if !Self.isADBListener(owner.name) {
             return rows + [.init(.warning, title, "监听进程名称与 adb 不同，请核对来源。已跳过协议探测。", local: owner.detail)]
         }
         let local = owner.detail
@@ -160,7 +173,7 @@ public struct ConnectionDiagnostics: Sendable {
             guard let adb, let client = try? await SharedADBCheck.protocolVersion(adb) else {
                 return rows + [.init(.error, title, "服务端协议 \(server)，无法读取客户端版本。", local: local)]
             }
-            rows.append(Self.comparison(client: client, server: server, port: port, local: local))
+            rows.append(Self.comparison(client: client, server: server, port: port, local: local, directADB: directADB))
         } catch {
             rows.append(.init(.warning, title, "未收到有效的 ADB 版本响应，请检查服务状态和端口用途。", local: local))
         }

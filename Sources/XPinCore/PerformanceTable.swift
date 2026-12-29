@@ -6,6 +6,8 @@ import JavaScriptCore
 /// cross the JS boundary as data, never as executable text. @FrameInfo sheets
 /// are consumed directly by Swift to avoid copying millions of XML cells to JS.
 private final class DataV4 {
+    // Same order as cols in parseData. The other fields are time, skipped, note.
+    static let metrics: [AnalysisMetric] = [.fps, .low, .power, .cpu, .appCPU, .temperature]
     // Keep empty fields in place. An empty measurement and a measured zero
     // are different, including in numeric cells encoded as text by Excel.
     private static let script = #"""
@@ -24,7 +26,7 @@ private final class DataV4 {
       const power = index('powermw','整机功耗mw');
       const watts = index('powerw','整机功耗w');
       const cols = [index('fps','帧率fps','帧率'), index('1%lowfps','1%low'),
-                    power < 0 ? watts : power, index('appcpu%','应用cpu%'),
+                    power < 0 ? watts : power, index('totalcpu%','整机cpu%'), index('appcpu%','应用cpu%'),
                     index('btemp℃','电池温度℃')];
       const note = index('notes');
       if ((ms < 0 && s < 0 && absolute < 0) || cols.every(i => i < 0)) return null;
@@ -83,7 +85,10 @@ private final class DataV4 {
               context.exception == nil else { throw AnalysisError("无法解析 Data_v4 采样列") }
         pending.removeAll(keepingCapacity: true)
         buffered = 0
-        for row in values where row.count == 8 { try apply(row) }
+        for row in values {
+            guard row.count == Self.metrics.count + 3 else { throw AnalysisError("Data_v4 采样列数量异常") }
+            try apply(row)
+        }
     }
 }
 
@@ -96,8 +101,7 @@ final class PerformanceTable {
     private var data: DataV4?
     private var frames = FrameTable()
     private var powerTicks: [PowerTick] = []
-    private var metrics = [AnalysisTrace(.fps), AnalysisTrace(.low), AnalysisTrace(.power),
-                           AnalysisTrace(.cpu), AnalysisTrace(.temperature)]
+    private var metrics = DataV4.metrics.map(AnalysisTrace.init)
     private var duration = 0.0, sampleCount = 0
     private var reportedLow: Double?
 
@@ -164,7 +168,7 @@ final class PerformanceTable {
             reportedLow = row.number(columns.column("1%lowfps","1%low"))
             next = ""
         default:
-            if explicitData || keys.contains("fps") || keys.contains("帧率") {
+            if explicitData || keys.column("fps", "帧率", "帧率fps", "totalcpu%", "整机cpu%", "appcpu%", "应用cpu%") != nil {
                 data = DataV4(keys)
                 if data == nil && explicitData { throw AnalysisError("Data_v4 缺少真实时间或可识别的指标列") }
             }
@@ -175,11 +179,11 @@ final class PerformanceTable {
         guard let time = row[0] as? Double, AnalysisRun.validTime(time), time >= duration else {
             throw AnalysisError("采样时间倒退或超出范围，请检查报表")
         }
-        let note = (row[7] as? String) ?? ""
+        let note = (row.last as? String) ?? ""
         let cut = note.contains("剪辑接点")
         dual = dual || note.contains("双电芯 ×2")
         edited = edited || cut || note.contains("已删除")
-        let split = (row[6] as? Bool == true) || cut || note.contains("连接中断") || note.contains("缓存缺包")
+        let split = (row[row.count - 2] as? Bool == true) || cut || note.contains("连接中断") || note.contains("缓存缺包")
         if native {
             powerTicks.append(PowerTick(time: time, watts: row[3] as? Double, split: split || note.contains("仅逐帧补录")))
         }
