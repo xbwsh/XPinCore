@@ -106,9 +106,11 @@ struct AnalysisScale {
             switch metric {
             case .fps, .low: minSpan = max(4, maxValue * 0.08)
             case .level: minSpan = 10
-            case .cpu, .appCPU, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin: minSpan = 2
+            case .cpu, .appCPU, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin,
+                 .gpuLoad, .gpuTemperature, .frameEnergy: minSpan = 2
+            case .gpuClock, .appRSS, .batteryCurrent: minSpan = max(10, maxValue * 0.05)
             case .power, .usbPower: minSpan = max(0.2, maxValue * 0.08)
-            case .current, .voltage: minSpan = 0.1
+            case .current, .voltage, .batteryVoltage: minSpan = 0.1
             }
             let padding = max((maxValue - minValue) * 0.06, (minSpan - (maxValue - minValue)) / 2)
             if minValue >= 0 { minValue = max(0, minValue - padding) }

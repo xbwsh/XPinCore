@@ -6,7 +6,7 @@ public enum AnalysisKind: String, Sendable {
     var title: String { self == .performance ? "性能分析" : "充电分析" }
     var metrics: [AnalysisMetric] {
         switch self {
-        case .performance: return [.fps, .low, .power, .cpu, .appCPU, .temperature, .frameTime, .zoneMax, .zoneMean, .zoneMin]
+        case .performance: return PerformanceReport.metrics + [.frameTime, .zoneMax, .zoneMean, .zoneMin]
         case .charging: return [.level, .usbPower, .voltage, .current, .zoneMax, .zoneMean, .zoneMin]
         }
     }
@@ -16,6 +16,9 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
     case fps = "帧率", low = "1% Low", power = "整机功耗"
     case cpu = "整机 CPU", appCPU = "应用 CPU"
     case temperature = "电池温度", frameTime = "帧间隔"
+    case gpuLoad = "GPU 占用", gpuClock = "GPU 频率", gpuTemperature = "GPU 温度"
+    case appRSS = "主进程 RSS", batteryCurrent = "放电电流", batteryVoltage = "电池电压"
+    case frameEnergy = "每帧能耗"
     case level = "电量", usbPower = "USB 功率", voltage = "USB 电压", current = "USB 电流"
 
     case zoneMax = "框内最高温", zoneMean = "框内平均温", zoneMin = "框内最低温"
@@ -26,8 +29,13 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
         switch self {
         case .fps, .low: return "FPS"
         case .power, .usbPower: return "W"
-        case .level, .cpu, .appCPU: return "%"
-        case .temperature, .zoneMax, .zoneMean, .zoneMin: return "℃"
+        case .level, .cpu, .appCPU, .gpuLoad: return "%"
+        case .temperature, .gpuTemperature, .zoneMax, .zoneMean, .zoneMin: return "℃"
+        case .gpuClock: return "MHz"
+        case .appRSS: return "MiB"
+        case .batteryCurrent: return "mA"
+        case .batteryVoltage: return "V"
+        case .frameEnergy: return "mJ/帧"
         case .voltage: return "V"
         case .current: return "A"
         case .frameTime: return "ms"
@@ -36,7 +44,8 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
 
     var precision: Int {
         switch self {
-        case .voltage, .current: return 3
+        case .voltage, .current, .batteryVoltage: return 3
+        case .gpuLoad, .gpuClock, .gpuTemperature, .appRSS, .batteryCurrent: return 1
         case .level: return 0
         case .fps, .low, .cpu, .appCPU, .temperature, .zoneMax, .zoneMean, .zoneMin: return 1
         default: return 2
@@ -46,10 +55,11 @@ public enum AnalysisMetric: String, Sendable, CaseIterable {
     func accepts(_ value: Double) -> Bool {
         guard value.isFinite else { return false }
         switch self {
-        case .level: return (0...100).contains(value)
+        case .level, .gpuLoad: return (0...100).contains(value)
+        case .gpuClock, .appRSS, .batteryCurrent, .batteryVoltage, .frameEnergy: return value >= 0
         case .fps, .low, .power, .cpu, .appCPU, .voltage: return (0...1_000_000).contains(value)
         case .frameTime: return value > 0 && value <= 86_400_000
-        case .temperature, .zoneMax, .zoneMean, .zoneMin: return (-273.15...1_000).contains(value)
+        case .temperature, .gpuTemperature, .zoneMax, .zoneMean, .zoneMin: return (-273.15...1_000).contains(value)
         case .current, .usbPower: return abs(value) <= 1_000_000
         }
     }

@@ -7,6 +7,7 @@ private typealias ReplayState<Value> = SwiftUI.State<Value>
 private struct ZoneReadings: View {
     let zones: [ThermalZone]
     let frame: C200Temperature?
+    let phoneLabels: [UUID: ThermalPhoneLabel]
     @Binding var selected: UUID?
     @Binding var spot: Selection?
     var body: some View {
@@ -30,6 +31,7 @@ private struct ZoneReadings: View {
                                         Text("热点  \(p.x), \(p.y)").font(.caption.monospacedDigit()).foregroundStyle(XPin.muted)
                                     }
                                 }
+                                if let phone = phoneLabels[zone.id] { ThermalPhoneLine(label: phone) }
                                 if let reading { ThermalNumbers(stats: reading) }
                             }.padding(12).background(XPin.surface, in: RoundedRectangle(cornerRadius: 10))
                                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(zone.id == selected ? XPin.brand : XPin.line))
@@ -62,26 +64,37 @@ private struct ZoneReadings: View {
 
 struct ThermalLiveView: View {
     @ObservedObject var session: ThermalSession
+    var page: ThermalPageContext?
     @Environment(\.dismiss) private var dismiss
     @ReplayState private var spot: Selection?
     @ReplayState private var selected: UUID?
     var body: some View {
         let update = session.latest
-        let title = session.state == .paused ? "热像已暂停" : "热像采集"
+        let labels = page?.phoneLabels(for: session.boxes, selected: session.boxes) ?? [:]
+        let title = page == nil ? (session.state == .paused ? "热像已暂停" : "热像采集") : "温枪采集"
         let detail = update.map { "C200 Pro  ·  \($0.count) 帧  ·  " + durationLabel($0.elapsed) } ?? "C200 Pro"
-        ThermalBoard(title: title, subtitle: detail, close: { dismiss() }) {
-            HStack(spacing: 20) {
-                ThermalPreviewSurface(value: update?.frame.reading, zones: session.boxes,
-                                      highlight: selected, selection: $spot,
-                                      placeholder: session.state == .paused ? "测试暂停期间不会录制" : session.problem ?? "等待热像仪")
-                VStack {
-                    ZoneReadings(zones: session.boxes, frame: update?.frame.reading, selected: $selected, spot: $spot)
-                    if session.state == .unavailable {
-                        Button("重试热像连接", action: session.retry).buttonStyle(XPinButton(fill: XPin.brand))
-                    }
+        ThermalBoard(title: title, subtitle: page == nil ? detail : "\(status)  ·  \(detail)", page: page, close: { dismiss() }) {
+            ThermalPreviewSurface(value: update?.frame.reading, zones: session.boxes, phoneLabels: labels,
+                                  highlight: selected, selection: $spot,
+                                  placeholder: session.state == .paused ? "测试暂停期间不会录制" : session.problem ?? "等待热像仪")
+        } controls: {
+            VStack {
+                ZoneReadings(zones: session.boxes, frame: update?.frame.reading, phoneLabels: labels, selected: $selected, spot: $spot)
+                if session.state == .unavailable {
+                    Button("重试热像连接", action: session.retry).buttonStyle(XPinButton(fill: XPin.brand))
+                }
+                if page != nil, session.recording {
+                    Text("每秒记录各框最高温。请返回性能页点「停止采集」结束本次测试。")
+                        .font(.callout).foregroundStyle(XPin.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
+    }
+
+    private var status: String {
+        if session.problem != nil { return "温枪异常" }
+        if session.state == .paused { return "已暂停" }
+        return session.latest == nil ? "正在连接" : "同步采集中"
     }
 }
 
@@ -216,9 +229,18 @@ private final class Playback: ObservableObject {
     func cancel() { job?.cancel() }
 }
 
+/// Inline hosts also need to guard navigation while the user is exporting.
+public struct ThermalReplayExporting: PreferenceKey {
+    public static let defaultValue = false
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct ThermalReplayView: View {
     let file: ThermalRecord
     let initialUS: Int64
+    var page: ThermalPageContext?
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = Playback()
     @ReplayState private var spot: Selection?
@@ -236,26 +258,28 @@ struct ThermalReplayView: View {
     }
 
     var body: some View {
-        ThermalBoard(title: "热像回放", subtitle: caption, close: {
+        let labels = page?.phoneLabels(for: file.info.zones, selected: file.info.zones) ?? [:]
+        ThermalBoard(title: page == nil ? "热像回放" : "温枪回放", subtitle: caption, page: page, busy: model.progress != nil, close: {
             if model.progress == nil { dismiss() }
         }) {
-            HStack(spacing: 20) {
-                ThermalPreviewSurface(value: missing ? nil : model.value, zones: file.info.zones, highlight: selected,
-                                      lockedScale: model.range, selection: $spot, placeholder: missing ? "该时段没有新的热像帧" : model.issue ?? "读取记录…")
-                VStack(alignment: .leading, spacing: 14) {
-                    ZoneReadings(zones: file.info.zones, frame: missing ? nil : model.value, selected: $selected, spot: $spot)
-                    Divider()
-                    if let archive = model.archive {
-                        transport(archive)
-                        exports
-                    }
-                    if let text = model.issue ?? model.result {
-                        Text(text).font(.caption).lineLimit(2).help(text).foregroundStyle(model.issue == nil ? XPin.muted : XPin.warning)
-                    }
+            ThermalPreviewSurface(value: missing ? nil : model.value, zones: file.info.zones, phoneLabels: labels, highlight: selected,
+                                  lockedScale: model.range, selection: $spot, placeholder: missing ? "该时段没有新的热像帧" : model.issue ?? "读取记录…")
+        } controls: {
+            VStack(alignment: .leading, spacing: 14) {
+                ZoneReadings(zones: file.info.zones, frame: missing ? nil : model.value, phoneLabels: labels,
+                             selected: $selected, spot: $spot)
+                Divider()
+                if let archive = model.archive {
+                    transport(archive)
+                    exports
+                }
+                if let text = model.issue ?? model.result {
+                    Text(text).font(.caption).lineLimit(2).help(text).foregroundStyle(model.issue == nil ? XPin.muted : XPin.warning)
                 }
             }
         }
         .task(id: file.directory) { await model.load(file, at: initialUS) }
+        .preference(key: ThermalReplayExporting.self, value: page != nil && model.progress != nil)
         .interactiveDismissDisabled(model.progress != nil)
         .onDisappear { model.stop(); model.cancel() }
     }

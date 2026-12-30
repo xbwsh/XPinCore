@@ -7,6 +7,10 @@ import Testing
     #expect(empty.title == "已连接")
     #expect(empty.count == 0)
     #expect(empty.emptyMessage == "暂无已连接设备")
+    let onlyNew = SidebarDeviceSummary(connected: 0, checking: 0, pending: 0, discovered: 2)
+    #expect(onlyNew.count == 0 && onlyNew.discovered == 2 && onlyNew.emptyMessage == nil)
+    let mixed = SidebarDeviceSummary(connected: 1, checking: 0, pending: 0, discovered: 2)
+    #expect(mixed.title == "已连接" && mixed.count == 1 && mixed.discovered == 2)
     for (connected, checking, pending, title) in [(1, 0, 0, "已连接"), (0, 1, 0, "当前设备"),
                                                    (0, 0, 1, "待连接"), (1, 1, 1, "当前设备")] {
         let rows = SidebarDeviceSummary(connected: connected, checking: checking, pending: pending)

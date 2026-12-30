@@ -104,11 +104,13 @@ private struct SlideAway: AnimatableModifier {
 
 struct SidebarDeviceSummary {
     let count: Int
+    let discovered: Int
     let title: String
-    var emptyMessage: String? { count == 0 ? "暂无已连接设备" : nil }
+    var emptyMessage: String? { count + discovered == 0 ? "暂无已连接设备" : nil }
 
-    init(connected: Int, checking: Int, pending: Int) {
+    init(connected: Int, checking: Int, pending: Int, discovered: Int = 0) {
         count = connected + checking + pending
+        self.discovered = discovered
         if pending > 0 && connected + checking == 0 {
             title = "待连接"
         } else {
@@ -118,15 +120,18 @@ struct SidebarDeviceSummary {
 }
 
 /// The tabs own presentation state only. Active readers live in the clients.
-public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
+public struct DeviceSections<Item, Online: View, Discovery: View, Peer: View, Browser: View, Live: View, Saved: View, Tools: View>: View {
     private let devices: SidebarDeviceSummary
     private let live: Int
     private let saved: [SidebarRecord<Item>]
-    private let peers: [WirelessPeer]
+    private let peerCount: Int
+    private let visiblePeers: [WirelessPeer]
+    private let recentFirst: Bool
     private let selection: UUID?
     private let message: String
     private let onShowDevices: () -> Void
     private let onlineRows: () -> Online
+    private let discoveryRows: () -> Discovery
     private let peerRow: (WirelessPeer) -> Peer
     private let browser: () -> Browser
     private let liveRows: () -> Live
@@ -144,18 +149,24 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
     @SidebarState private var device: String?
     @SidebarState private var status: SidebarExport?
 
-    public init(connected: Int, checking: Int, pending: Int = 0, peers: [WirelessPeer], live: Int,
+    public init(connected: Int, checking: Int = 0, pending: Int = 0, discovered: Int = 0,
+                peers: [WirelessPeer], discoveredPeerIDs: Set<String> = [], live: Int,
                 saved: [SidebarRecord<Item>], selection: UUID? = nil, message: String,
-                showHistory: Binding<Bool>, onShowDevices: @escaping () -> Void = {},
+                showHistory: Binding<Bool>, onShowDevices: @escaping () -> Void = {}, recentFirst: Bool = false,
                 showAnalysis: Binding<Bool> = .constant(false), analysis: AnalysisSidebar? = nil,
                 @ViewBuilder online: @escaping () -> Online,
+                @ViewBuilder discovery: @escaping () -> Discovery = { EmptyView() },
                 @ViewBuilder peer: @escaping (WirelessPeer) -> Peer,
                 @ViewBuilder browser: @escaping () -> Browser,
                 @ViewBuilder monitoring: @escaping () -> Live,
                 @ViewBuilder records: @escaping (Item) -> Saved,
                 @ViewBuilder tools: @escaping () -> Tools) {
-        devices = SidebarDeviceSummary(connected: connected, checking: checking, pending: pending)
-        self.peers = peers
+        devices = SidebarDeviceSummary(connected: connected, checking: checking, pending: pending, discovered: discovered)
+        peerCount = peers.count
+        // Keep the five shortcuts in place. A search must also reveal a match
+        // farther down the history list without making the user open the browser.
+        visiblePeers = Array(peers.prefix(5)) + peers.dropFirst(5).filter { discoveredPeerIDs.contains($0.id) }
+        self.recentFirst = recentFirst
         self.live = live
         self.saved = saved
         self.selection = selection
@@ -165,6 +176,7 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
         self.analysis = analysis
         self.onShowDevices = onShowDevices
         onlineRows = online
+        discoveryRows = discovery
         peerRow = peer
         self.browser = browser
         liveRows = monitoring
@@ -247,31 +259,45 @@ public struct DeviceSections<Item, Online: View, Peer: View, Browser: View, Live
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 9).padding(.vertical, 5)
                 }
-                heading(devices.title, devices.count)
-                    .foregroundStyle(XPin.muted).padding(.horizontal, 9)
-                onlineRows()
-                if let emptyMessage = devices.emptyMessage {
-                    Text(emptyMessage)
-                        .font(.callout).foregroundStyle(XPin.muted)
-                        .lineLimit(1).minimumScaleFactor(0.9).padding(9)
+                if !recentFirst || devices.count > 0 || (devices.discovered == 0 && peerCount == 0) {
+                    heading(devices.title, devices.count)
+                        .foregroundStyle(XPin.muted).padding(.horizontal, 9)
+                    onlineRows()
+                    if let emptyMessage = devices.emptyMessage {
+                        Text(emptyMessage)
+                            .font(.callout).foregroundStyle(XPin.muted)
+                            .lineLimit(1).minimumScaleFactor(0.9).padding(9)
+                    }
+                    if !recentFirst || devices.discovered > 0 || peerCount > 0 { Divider().padding(8) }
                 }
-                Divider().padding(8)
-                HStack {
-                    Button { expanded.toggle() } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                                .font(.caption.weight(.semibold)).frame(width: 12)
-                            heading("已知设备", peers.count)
+                if devices.discovered > 0 {
+                    heading("已发现", devices.discovered)
+                        .foregroundStyle(XPin.muted).padding(.horizontal, 9)
+                    discoveryRows()
+                    if peerCount > 0 { Divider().padding(8) }
+                }
+                if !recentFirst || peerCount > 0 {
+                    HStack {
+                        if recentFirst {
+                            heading("最近使用", peerCount).foregroundStyle(XPin.muted)
+                        } else {
+                            Button { expanded.toggle() } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                        .font(.caption.weight(.semibold)).frame(width: 12)
+                                    heading("已知设备", peerCount)
+                                }
+                            }.foregroundStyle(XPin.muted).accessibilityValue(expanded ? "已展开" : "已折叠")
                         }
-                    }.foregroundStyle(XPin.muted).accessibilityValue(expanded ? "已展开" : "已折叠")
-                    Spacer()
-                    Button("查看全部") { showHistory = true }
-                        .font(.caption).foregroundStyle(XPin.brand)
-                        .popover(isPresented: $showHistory) { browser() }
-                }
-                .buttonStyle(.plain).padding(.horizontal, 9)
-                if expanded {
-                    ForEach(Array(peers.prefix(5))) { peerRow($0) }
+                        Spacer()
+                        Button("查看全部") { showHistory = true }
+                            .font(.caption).foregroundStyle(XPin.brand)
+                            .popover(isPresented: $showHistory) { browser() }
+                    }
+                    .buttonStyle(.plain).padding(.horizontal, 9)
+                    if recentFirst || expanded {
+                        ForEach(visiblePeers) { peerRow($0) }
+                    }
                 }
             }.padding(.vertical, 5).padding(.horizontal, 1)
         }.scrollIndicators(.never)

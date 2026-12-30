@@ -7,7 +7,8 @@ import JavaScriptCore
 /// are consumed directly by Swift to avoid copying millions of XML cells to JS.
 private final class DataV4 {
     // Same order as cols in parseData. The other fields are time, skipped, note.
-    static let metrics: [AnalysisMetric] = [.fps, .low, .power, .cpu, .appCPU, .temperature]
+    static let metrics: [AnalysisMetric] = [.fps, .low, .power, .cpu, .appCPU, .temperature,
+                                            .gpuLoad, .gpuTemperature, .batteryCurrent, .batteryVoltage]
     // Keep empty fields in place. An empty measurement and a measured zero
     // are different, including in numeric cells encoded as text by Excel.
     private static let script = #"""
@@ -27,7 +28,8 @@ private final class DataV4 {
       const watts = index('powerw','整机功耗w');
       const cols = [index('fps','帧率fps','帧率'), index('1%lowfps','1%low'),
                     power < 0 ? watts : power, index('totalcpu%','整机cpu%'), index('appcpu%','应用cpu%'),
-                    index('btemp℃','电池温度℃')];
+                    index('btemp℃','电池温度℃'), index('gusage%'), index('gtemp℃'),
+                    index('currentma'), index('voltagemv')];
       const note = index('notes');
       if ((ms < 0 && s < 0 && absolute < 0) || cols.every(i => i < 0)) return null;
       function toNum(v) {
@@ -53,6 +55,11 @@ private final class DataV4 {
           const time = ms >= 0 ? t / 1000 : s >= 0 ? t : (t - start) / 1000;
           const values = cols.map(i => toNum(row[i]));
           if (power >= 0 && values[2] !== null) values[2] /= 1000;
+          // Match the primary power channel only. A second sub-sample
+          // (Current1/Voltage1) has no independent time column in Data_v4.
+          if (!(values[2] > 0)) { values[8] = null; values[9] = null; }
+          if (values[8] !== null) values[8] = Math.abs(values[8]);
+          if (values[9] !== null) values[9] = values[9] > 0 ? values[9] / 1000 : null;
           out.push([time, ...values, skipped, String(row[note] || '')]);
         }
         return out;
@@ -108,6 +115,21 @@ final class PerformanceTable {
     init(name: String) { self.name = name }
 
     static func workbook(_ book: AnalysisWorkbook, name: String) throws -> AnalysisRun {
+        if let summary = book.sheets.first(where: { $0.name == PerformanceReport.overview }),
+           let detail = book.sheets.first(where: { $0.name == PerformanceReport.samples }) {
+            let table = PerformanceTable(name: name)
+            try book.rows(in: summary, receive: table.readOverview)
+            if table.native {
+                table.metrics = PerformanceReport.metrics.map(AnalysisTrace.init)
+                try book.rows(in: detail, receive: table.readSamples)
+                for sheet in book.sheets where sheet.name == PerformanceReport.frames ||
+                    sheet.name.hasPrefix(PerformanceReport.frames + "_") {
+                    table.frames.beginPage()
+                    try book.rows(in: sheet, receive: table.frames.read)
+                }
+                return try table.result()
+            }
+        }
         let frameSheets = book.sheets.filter { $0.name.lowercased().hasPrefix("@frameinfo") }
         let regular = book.sheets.filter { !$0.name.hasPrefix("@") && !["quality","metrics"].contains($0.name.lowercased()) }
         let sheets = regular.filter { $0.name.lowercased() == "all" } + regular.filter { $0.name.lowercased() != "all" }
@@ -130,7 +152,49 @@ final class PerformanceTable {
             }
             return try table.result()
         }
-        throw AnalysisError("找不到可识别的性能数据，请选择 XPin 或性能狗的 Data_v4 报表")
+        throw AnalysisError("找不到可识别的性能数据，请选择 XPin 报告或性能狗 Data_v4 报表")
+    }
+
+    private var lowColumn: Int?
+    private func readOverview(_ row: [String]) {
+        if row.cell(1) == PerformanceReport.title { native = true; return }
+        guard native else { return }
+        if let lowColumn { reportedLow = row.number(lowColumn) }
+        lowColumn = row.firstIndex(of: PerformanceReport.low)
+        for i in [1, 5] {
+            let value = row.cell(i + 1)
+            switch row.cell(i) {
+            case "设备": device = value
+            case "应用": app = value
+            case "系统": os = value
+            case "开始时间": date = value
+            case "功耗倍率": dual = value == "×2"
+            case "已删除采样": edited = (Int(value) ?? 0) > 0
+            default: break
+            }
+        }
+    }
+
+    private var elapsedColumn: Int?, noteColumn: Int?
+    private var sampleColumns: [Int?] = []
+    private func readSamples(_ row: [String]) throws {
+        guard let elapsedColumn else {
+            guard let time = row.firstIndex(of: PerformanceReport.elapsed) else { return }
+            self.elapsedColumn = time
+            noteColumn = row.firstIndex(of: PerformanceReport.notes)
+            sampleColumns = metrics.map { row.firstIndex(of: PerformanceReport.header($0.metric)) }
+            return
+        }
+        guard let time = row.number(elapsedColumn), AnalysisRun.validTime(time), time >= duration else {
+            throw AnalysisError("采样时间缺失、倒退或超出范围，请检查采样明细")
+        }
+        let marks = Set(row.cell(noteColumn).components(separatedBy: " · ").compactMap(PerformanceReport.Mark.init(rawValue:)))
+        for i in metrics.indices where sampleColumns[i] != nil {
+            PerformanceReport.append(row.number(sampleColumns[i]), to: &metrics[i], at: time, marks: marks)
+        }
+        duration = time
+        sampleCount += 1
+        guard sampleCount <= 500_000 else { throw AnalysisError("性能采样过多，请分段导入") }
     }
 
     func read(_ row: [String]) throws {

@@ -44,6 +44,7 @@ public struct AnalysisSummary: Sendable {
     public let low: Double?
     public let lowSource: LowSource?
     public let fpsPerWatt: Double?
+    public let efficiency: FrameEfficiency?
     public let charge: ChargeMilestones?
 
     public init(_ run: AnalysisRun, range selected: ClosedRange<Double>? = nil) {
@@ -78,7 +79,10 @@ public struct AnalysisSummary: Sendable {
         }
         let fps = run.points(.fps, in: range)
         let power = run.points(.power, in: range)
-        if let watts = stats[.power]?.average, watts > 0, let average = stats[.fps]?.average,
+        efficiency = run.traces[.frameEnergy] != nil ? FrameEfficiency(fps: fps, power: power) : nil
+        if let efficiency {
+            fpsPerWatt = efficiency.framesPerWatt
+        } else if let watts = stats[.power]?.average, watts > 0, let average = stats[.fps]?.average,
            Self.overlap(fps, power) {
             fpsPerWatt = average / watts
         } else { fpsPerWatt = nil }

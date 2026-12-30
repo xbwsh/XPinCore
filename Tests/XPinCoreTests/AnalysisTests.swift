@@ -6,6 +6,45 @@ private func parse(_ raw: String, kind: AnalysisKind = .charging) throws -> Anal
     try AnalysisImport.delimited(raw, name: "无关文件名", kind: kind)
 }
 
+@Test func nativeEnergyAndEfficiencyUseOnlyMeasuredIntervalsAndPairs() throws {
+    var fps = AnalysisTrace(.fps), power = AnalysisTrace(.power), cost = AnalysisTrace(.frameEnergy)
+    let rates: [Double?] = [60, 55, nil, 0, 40, 60]
+    let watts: [Double?] = [3, nil, 9, 5, 2, 6]
+    for i in rates.indices {
+        let time = Double(i)
+        let marks: Set<PerformanceReport.Mark> = i == 3 ? [.cut] : i == 5 ? [.powerBreak] : []
+        PerformanceReport.append(rates[i], to: &fps, at: time, marks: marks)
+        PerformanceReport.append(watts[i], to: &power, at: time, marks: marks)
+        if let rate = rates[i], let w = watts[i], rate > 0 { cost.append(1_000 * w / rate, at: time) }
+    }
+    let run = try AnalysisRun(kind: .performance, title: "", detail: "", duration: 5, traces: [fps, power, cost])
+    let summary = AnalysisSummary(run)
+    #expect(summary.fpsPerWatt == 10)
+    #expect(summary.efficiency?.millijoulesPerFrame == 100)
+    #expect(summary.stats[.power]?.measuredSeconds == 1)
+    #expect(summary.stats[.power]?.wattHours == 3.5 / 3600)
+    #expect(AnalysisSummary(run, range: 1...2).fpsPerWatt == nil)
+    #expect(AnalysisSummary(run, range: 3...3).efficiency?.millijoulesPerFrame == nil)
+    #expect(AnalysisSummary(run, range: 4...5).efficiency?.millijoulesPerFrame == 80)
+    #expect(AnalysisSummary(run, range: 4...5).stats[.power]?.wattHours == nil)
+    #expect(Set(PerformanceReport.metrics.map(PerformanceReport.header)).count == PerformanceReport.metrics.count)
+}
+
+@Test func performanceHardwareColumnsRespectPrimaryBatteryChannel() throws {
+    let run = try parse("""
+        Data_v4
+        Num,time,FPS,GUsage[%],GTemp[℃],Current[mA],Power[mW],Voltage[mV],Current1[mA],Voltage1[mV]
+        1,0,60,0,32,-500,2000,4000,600,3900
+        2,1000,58,68,42,,2500,,650,3900
+        3,2000,59,,,-1,,4100,700,3900
+        """, kind: .performance)
+    #expect(run.traces[.gpuLoad]?.map(\.value) == [0, 68])
+    #expect(run.traces[.gpuTemperature]?.map(\.value) == [32, 42])
+    #expect(run.traces[.batteryCurrent]?.map(\.value) == [500])
+    #expect(run.traces[.batteryVoltage]?.map(\.value) == [4])
+    #expect(run.traces[.power]?.map(\.value) == [2, 2.5])
+}
+
 @Test func tableReadsRealTimesAndDoesNotAverageLow() throws {
     let run = try parse("""
         Date,Game,,,,,XPinPerfTest

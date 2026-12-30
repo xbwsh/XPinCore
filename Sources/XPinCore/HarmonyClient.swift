@@ -155,7 +155,8 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
             done
             \(nameOnly ? "" : "bm get -u")
             """
-        let output = try await shell(target.id, command, timeout: nameOnly ? 2 : 5)
+        let timeout = target.isWireless ? Self.wirelessReadTimeout : 5
+        let output = try await shell(target.id, command, timeout: nameOnly ? 2 : timeout)
         var fields: [String: String] = [:]
         for line in output.split(whereSeparator: \.isNewline) {
             let pair = line.split(separator: "=", maxSplits: 1)
@@ -183,8 +184,26 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         return device
     }
 
+    // HDC can keep a dead TCP route listed as Connected for tens of seconds.
+    // Verify the handset directly. Only reuse metadata after a fresh match,
+    // and don't start a host or reconnect as part of a passive check.
+    nonisolated private func recheck(_ target: Row, previous: Row) async -> Row {
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(250)) }
+            guard !Task.isCancelled else { break }
+            let timeout = target.isWireless && attempt == 0 ? Self.wirelessReadTimeout : 2
+            guard let output = try? await shell(target.id, "bm get -u", timeout: timeout),
+                  let identity = Self.identity(from: output) else { continue }
+            if identity == previous.hardwareSerial { return previous }
+            var replacement = target
+            replacement.hardwareSerial = identity
+            return replacement
+        }
+        return target
+    }
+
     public func devices(excluding skipped: Set<String> = [], only scope: String? = nil, discovery: DebugDiscovery = .explicit,
-                 inspect: Set<String>? = nil, includeNames: Bool = false) async throws -> [Row] {
+                 inspect: Set<String>? = nil, includeNames: Bool = false, rechecking known: [Row] = []) async throws -> [Row] {
         let list = try await targets(discovery: discovery).filter {
             $0.state != "offline" && !skipped.contains($0.id) && (scope == nil || $0.id == scope)
         }
@@ -197,7 +216,28 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
                     let device = list[index]
                     let nameOnly = inspect?.contains(device.id) == false
                     group.addTask {
-                        var result = (try? await self.describe(device, nameOnly: nameOnly)) ?? device
+                        if discovery == .existingOnly, !nameOnly, !includeNames,
+                           let previous = known.first(where: {
+                               $0.id == device.id && $0.isWireless == device.isWireless && $0.state == "device" &&
+                               $0.hardwareSerial != nil
+                           }) {
+                            return (index, await self.recheck(device, previous: previous))
+                        }
+                        var result: Row
+                        do {
+                            result = try await self.describe(device, nameOnly: nameOnly)
+                        } catch CommandError.timeout where device.isWireless {
+                            // One short identity retry after a full wireless query.
+                            // More label queries would block USB discovery too.
+                            var retry = device
+                            if !nameOnly, discovery != .existingOnly, !Task.isCancelled,
+                               let output = try? await self.shell(device.id, "bm get -u", timeout: 2) {
+                                retry.hardwareSerial = Self.identity(from: output)
+                            }
+                            return (index, retry)
+                        } catch {
+                            result = device
+                        }
                         if !nameOnly, result.hardwareSerial == nil, discovery != .existingOnly {
                             result.hardwareSerial = try? await self.verifiedIdentity(device.id)
                         }
@@ -228,13 +268,18 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
     // missing reads, never a positive identity mismatch.
     public nonisolated func verifiedIdentity(_ key: String, expected: String? = nil) async throws -> String {
         var timedOut = false
+        let wireless = key.contains(":")
         for attempt in 0..<3 {
             try Task.checkCancellation()
             if attempt > 0 { try await Task.sleep(for: .milliseconds(300 * attempt)) }
             let output: String
-            let budget = attempt == 0 && key.contains(":") ? Self.wirelessReadTimeout : 2
+            let budget = attempt == 0 && wireless ? Self.wirelessReadTimeout : 2
             do { output = try await shell(key, "bm get -u", timeout: budget) }
-            catch CommandError.timeout { timedOut = true; continue }
+            catch CommandError.timeout {
+                if timedOut && wireless { break }
+                timedOut = true
+                continue
+            }
             catch { try Task.checkCancellation(); continue }
             guard let serial = Self.identity(from: output) else { continue }
             if let expected, serial != expected {
@@ -249,6 +294,9 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         guard current?.state == "device" else {
             throw CommandError.failed("鸿蒙设备已离线，请检查 USB 或 Wi-Fi 后重新查找。")
         }
+        if timedOut && wireless {
+            throw CommandError.failed("HDC 仍显示已连接，但无线通道未响应。请检查 Wi-Fi 或改用有线连接。")
+        }
         throw CommandError.failed(timedOut ? "读取鸿蒙设备身份超时，请稍后重试。" : "HDC 未返回有效的设备标识，请检查调试连接后重试。")
     }
 
@@ -256,18 +304,32 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         String(address.prefix { $0 != ":" })
     }
 
-    private struct USBAddress: Equatable {
+    private struct USBAddress {
         let host: String
         let port: UInt16?
+        let listening: Set<UInt16>
 
-        func endpoints(previous: String?) -> [String] {
+        private func ports(previous: String?) -> [UInt16] {
             let saved = previous.flatMap { try? HarmonyClient.address($0) }?.split(separator: ":").last.flatMap { UInt16($0) }
-            var result = [String]()
-            for number in [port, saved, UInt16(5555)].compactMap({ $0 }) {
-                let key = "\(host):\(number)"
-                if !result.contains(key) { result.append(key) }
+            // A listener with a hidden PID can corroborate a known port but
+            // must never introduce an arbitrary new dial target.
+            let known = [port, saved, UInt16(5555)].compactMap { $0 }
+            let active = known.filter(listening.contains)
+            // The phone's configured HDC port takes precedence even if
+            // netstat only lists a subset of the device's sockets.
+            var result = [port].compactMap { $0 }
+            for number in (active.isEmpty ? known : active) where !result.contains(number) {
+                result.append(number)
             }
             return result
+        }
+
+        func endpoints(previous: String?) -> [String] {
+            ports(previous: previous).map { "\(host):\($0)" }
+        }
+
+        func hasListener(previous: String?) -> Bool {
+            !listening.isDisjoint(with: ports(previous: previous))
         }
     }
 
@@ -278,7 +340,7 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
             bm get -u
             ifconfig wlan0 2>/dev/null || ip -4 addr show dev wlan0 2>/dev/null
             echo "XPIN_HDC_PORT=$(param get persist.hdc.port 2>/dev/null)"
-            netstat -lntp 2>/dev/null | grep '/hdcd$' || true
+            netstat -lntp 2>/dev/null | grep LISTEN || true
             """)
         guard Self.identity(from: output) == expected else {
             throw CommandError.failed("无法核实这台鸿蒙手机的身份，请重新查找并授权 USB 调试。")
@@ -286,7 +348,8 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         guard let host = Self.wifiIPv4(output) else {
             throw CommandError.failed("未读到手机的 Wi-Fi 地址，请检查局域网或改用「手动连接」。")
         }
-        return USBAddress(host: host, port: Self.debugPort(output, host: host))
+        let ports = Self.debugListeners(output, host: host)
+        return USBAddress(host: host, port: ports.port, listening: ports.listening)
     }
 
     private struct Unreachable: LocalizedError {
@@ -295,15 +358,27 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
 
     // A candidate may be shared with another app or belong to a different phone
     // after DHCP. A live shell, never the connect key alone, proves identity.
-    private func matchingWiFi(_ list: [Row], serial: String, preferred: String?) async throws -> String? {
+    private struct WirelessCheck {
+        var match: String?
+        var failures = [String: CommandError]()
+    }
+
+    private func matchingWiFi(_ list: [Row], serial: String, preferred: String?) async throws -> WirelessCheck {
+        var check = WirelessCheck()
         let wifi = list.filter { $0.isWireless && $0.state == "device" }
         for row in wifi.filter({ $0.id == preferred }) + wifi.filter({ $0.id != preferred }) {
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
             guard (try? Self.address(row.id)) != nil else { continue }
-            if (try? await verifiedIdentity(row.id)) == serial { return row.id }
+            do {
+                _ = try await verifiedIdentity(row.id, expected: serial)
+                check.match = row.id
+                break
+            } catch let error as CommandError {
+                check.failures[row.id] = error
+            }
         }
-        return nil
+        return check
     }
 
     public func enableWireless(from source: Row, existing: Row? = nil, saved: WirelessPeer? = nil,
@@ -319,20 +394,26 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
             guard list.contains(where: { !$0.isWireless && $0.id == source.id && $0.state == "device" }) else {
                 throw CommandError.failed("USB 连接已变化，请重新查找设备。")
             }
-            if let shared = try await self.matchingWiFi(list, serial: serial, preferred: previous) {
+            let check = try await self.matchingWiFi(list, serial: serial, preferred: previous)
+            if let shared = check.match {
                 _ = try await self.verifiedIdentity(source.id, expected: serial)
                 return shared
             }
             let current = try await self.usbAddress(source.id, expected: serial)
             do {
-                return try await self.dial(current.endpoints(previous: previous), serial: serial, history: false)
+                return try await self.dial(current.endpoints(previous: previous), serial: serial, history: false, check: check)
             } catch is Unreachable {
                 // The other app may have just finished connecting on a different port.
                 let now = try await self.targets()
-                if let shared = try await self.matchingWiFi(now, serial: serial, preferred: previous) { return shared }
+                if let shared = try await self.matchingWiFi(now, serial: serial, preferred: previous).match { return shared }
                 try Self.requireFreeHost(current.host, in: now)
+                if current.hasListener(previous: previous) {
+                    throw CommandError.failed("手机的无线端口已在监听，但 HDC 未响应。请检查 Wi-Fi 或改用有线连接。")
+                }
                 guard allowPortRestart else { throw WirelessPortClosed() }
-                return try await self.enablePortAndConnect(source.id, current: current, identity: serial)
+                return try await self.enablePortAndConnect(source.id, current: current, identity: serial, previous: previous)
+            } catch CommandError.timeout {
+                throw CommandError.failed("HDC 无线连接超时。请检查 Wi-Fi 或改用有线连接。")
             }
         }
     }
@@ -343,7 +424,7 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         }
     }
 
-    private func enablePortAndConnect(_ source: String, current: USBAddress, identity: String) async throws -> String {
+    private func enablePortAndConnect(_ source: String, current: USBAddress, identity: String, previous: String?) async throws -> String {
         // Only the explicitly confirmed USB action is allowed to restart hdcd.
         let key = "\(current.host):5555"
         do {
@@ -351,10 +432,13 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
             let endpoint = try DeviceLease("wifi:" + current.host, exclusive: true)
             defer { withExtendedLifetime((lease, endpoint)) {} }
             let list = try await targets()
-            if let shared = try await matchingWiFi(list, serial: identity, preferred: key) { return shared }
+            if let shared = try await matchingWiFi(list, serial: identity, preferred: key).match { return shared }
             try Self.requireFreeHost(current.host, in: list)
-            guard list.contains(where: { $0.id == source && !$0.isWireless && $0.state == "device" }),
-                  try await usbAddress(source, expected: identity) == current else {
+            guard list.contains(where: { $0.id == source && !$0.isWireless && $0.state == "device" }) else {
+                throw CommandError.failed("USB 连接已变化，请重新查找设备。")
+            }
+            let latest = try await usbAddress(source, expected: identity)
+            guard latest.host == current.host, latest.port == current.port, !latest.hasListener(previous: previous) else {
                 throw CommandError.failed("设备或 Wi-Fi 地址已变化，请重新查找。")
             }
             try Task.checkCancellation()
@@ -380,7 +464,8 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         }
         return try await perform {
             let list = try await self.targets()
-            if let live = try await self.matchingWiFi(list, serial: peer.serial, preferred: peer.address) {
+            let check = try await self.matchingWiFi(list, serial: peer.serial, preferred: peer.address)
+            if let live = check.match {
                 return live
             }
             var endpoints = [String]()
@@ -409,7 +494,7 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
                 }
             }
             do {
-                return try await self.dial(endpoints, serial: peer.serial, history: true)
+                return try await self.dial(endpoints, serial: peer.serial, history: true, check: check)
             } catch is Unreachable {
                 throw CommandError.failed("无法连接这台鸿蒙手机。请检查同一局域网和无线调试开关，接 USB 后重新查找，或在「手动连接」输入当前地址。")
             } catch CommandError.timeout {
@@ -418,14 +503,22 @@ public actor HarmonyClient<Row: HarmonyDevice>: HDCParsing {
         }
     }
 
-    private func dial(_ endpoints: [String], serial: String, history: Bool) async throws -> String {
-        for (index, key) in endpoints.enumerated() {
+    private func dial(_ endpoints: [String], serial: String, history: Bool, check: WirelessCheck) async throws -> String {
+        var timedOut = false
+        for key in endpoints {
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
+            // matchingWiFi has already retried this shell. HDC can list a
+            // stalled session for another 40 s. Only dial if it actually left.
+            if let failure = check.failures[key],
+               try await targets().contains(where: { $0.id == key && $0.state == "device" }) {
+                throw failure
+            }
             do { return try await open(key, expected: serial, history: history) }
-            catch is Unreachable where index + 1 < endpoints.count { continue }
-            catch CommandError.timeout where index + 1 < endpoints.count { continue }
+            catch is Unreachable { continue }
+            catch CommandError.timeout { timedOut = true }
         }
+        if timedOut { throw CommandError.timeout }
         throw Unreachable()
     }
 

@@ -71,13 +71,15 @@ struct ThermalUpdate: Sendable {
 private final class ThermalSink: @unchecked Sendable {
     let track: ThermalTrack?
     let zones: [ThermalZone]
+    let peaks: ThermalPeakBuffer?
     private let lock = NSLock()
     private var pending: Result<ThermalUpdate, Failure>?
     private var failed = false
 
-    init(track: ThermalTrack?, zones: [ThermalZone]) {
+    init(track: ThermalTrack?, zones: [ThermalZone], peaks: ThermalPeakBuffer?) {
         self.track = track
         self.zones = zones
+        self.peaks = peaks
     }
 
     func enqueue(_ result: Result<CameraFrame, Failure>) -> Bool {
@@ -87,6 +89,7 @@ private final class ThermalSink: @unchecked Sendable {
             let frame = try result.get()
             let values = zones.map { $0.box.stats(in: frame.reading) }
             if let track, try !track.append(frame, stats: values) { return false }
+            peaks?.append(values.map(\.maxC), at: frame.received)
             event = .success(ThermalUpdate(frame: frame, values: values, count: track?.count ?? 0,
                                            elapsed: track?.lastUS ?? 0, record: track?.record))
         } catch {
@@ -116,6 +119,12 @@ public final class ThermalSession: ObservableObject {
     @Published private(set) var problem: String?
     @Published public private(set) var record: ThermalRecord?
     public var enabled: Bool { !boxes.isEmpty }
+    public var regionCount: Int { boxes.count }
+    public var regionNames: [String] { boxes.map(\.name) }
+    @Published private(set) var sampledPeaks: [Double]?
+    private var peaks: ThermalPeakBuffer?
+    var samplingPeaks: Bool { peaks != nil }
+    public var issue: String? { problem }
     public var recording: Bool { state == .recording }
     public var hasCapture: Bool { record != nil }
     public var active: Bool { track != nil }
@@ -150,6 +159,9 @@ public final class ThermalSession: ObservableObject {
     }
 
     public func closePreview() {
+        // A page may disappear after begin() has already replaced its preview
+        // with a recording, or reported why that recording could not start.
+        guard previewVisible else { return }
         previewVisible = false
         guard !active else { return }
         disconnect()
@@ -162,27 +174,37 @@ public final class ThermalSession: ObservableObject {
         record = saved
     }
 
-    public func begin(in root: URL?, id: UUID, at start: Date, resumingAt segment: Date? = nil) {
+    public func begin(in root: URL?, id: UUID, at start: Date, resumingAt segment: Date? = nil,
+                      samplePeaks: Bool = false) {
         guard !active else { return }
         record = nil
         latest = nil
         problem = nil
-        previewVisible = false
         guard enabled else { closePreview(); return }
         guard let root else {
             closePreview()
             problem = "本地记录目录不可用，本次未录制热像。"
             return
         }
+        previewVisible = false
         track = ThermalTrack(root: root, id: id, start: start, zones: boxes)
+        peaks = samplePeaks ? ThermalPeakBuffer() : nil
         accumulated = 0
         activeSince = segment ?? start
         if let segment { track?.resume(at: segment, elapsed: 0) }
         observe(preview: false)
     }
 
+    public func takePeaks(at sampleTime: Date) -> [Double]? {
+        guard let peaks else { return nil }
+        let result = peaks.take(through: sampleTime)
+        sampledPeaks = result
+        return result
+    }
+
     private func observe(preview: Bool) {
-        let listener = ThermalSink(track: preview ? nil : track, zones: preview ? [] : boxes)
+        let listener = ThermalSink(track: preview ? nil : track, zones: preview ? [] : boxes,
+                                   peaks: preview ? nil : peaks)
         sink = listener
         problem = nil
         latest = nil
@@ -248,6 +270,8 @@ public final class ThermalSession: ObservableObject {
         do { try track?.finish(elapsed: duration) }
         catch { problem = "封存热像时出错，已保留写入的帧。\(error.localizedDescription)" }
         track = nil
+        peaks = nil
+        sampledPeaks = nil
         activeSince = nil
         state = .off
     }

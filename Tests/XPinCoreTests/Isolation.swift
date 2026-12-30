@@ -88,6 +88,31 @@ private struct PeerFixture: ListedTransport {
     }
 }
 
+@Test func harmonyManualAddressAndHiddenListener() throws {
+    let host = "192.0.2.8"
+    let saved = "192.0.2.3:38457"
+    #expect(try Harmony.manualAddress("  \(host)\n") == "\(host):5555")
+    #expect(try Harmony.manualAddress(host, previous: saved) == "\(host):38457")
+    #expect(try Harmony.manualAddress("\(host):42721", previous: saved) == "\(host):42721")
+    #expect(try Harmony.manualAddress(host, previous: "invalid:0") == "\(host):5555")
+    #expect(throws: CommandError.self) { try Harmony.address(host) }
+    for bad in ["", "1.2.3", "1.2.3.04", "\(host):", "\(host):0", "\(host):65536", "\(host) -remove"] {
+        #expect(throws: CommandError.self) { try Harmony.manualAddress(bad, previous: saved) }
+    }
+
+    let hidden = """
+        XPIN_HDC_PORT=Get parameter "persist.hdc.port" fail! errNum is:1002!
+        tcp        0      0 0.0.0.0:5555        0.0.0.0:*         LISTEN      -
+        tcp        0      0 127.0.0.1:38457     0.0.0.0:*         LISTEN      -
+        tcp        0      0 \(host):9876         0.0.0.0:*         LISTEN
+        tcp        0    188 \(host):5678         192.0.2.7:54321   ESTABLISHED -
+        """
+    let result = Harmony.debugListeners(hidden, host: host)
+    #expect(result.port == nil)
+    #expect(result.listening == [5555, 9876])
+    #expect(Harmony.debugPort(hidden + "\nXPIN_HDC_PORT=38457 ", host: host) == 38457)
+}
+
 @Test func harmonyRefreshIsVerifiedAndCannotUndoDisconnectOrDeletion() throws {
     let serial = String(repeating: "a", count: 64)
     let old = PeerFixture(id: "192.168.2.1:5555", platform: .harmonyOS, hardwareSerial: serial)

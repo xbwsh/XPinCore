@@ -42,6 +42,7 @@ struct ThermalField: View {
     let scale: ThermalScale
     @Binding var selection: Selection?
     var regions: [ThermalZone] = []
+    var phoneLabels: [UUID: ThermalPhoneLabel] = [:]
     var highlight: UUID?
     var onDraw: ((Selection) -> Void)?
     @FieldState private var hovered: ThermalPoint?
@@ -60,7 +61,7 @@ struct ThermalField: View {
                     Target(hot: true).position(x: (CGFloat(value.hotX) + 0.5) * dx,
                                                y: (CGFloat(value.hotY) + 0.5) * dy)
                     ForEach(regions) { zone in
-                        RegionOutline(zone: zone, size: size, highlighted: zone.id == highlight,
+                        RegionOutline(zone: zone, regions: regions, phone: phoneLabels[zone.id], size: size, highlighted: zone.id == highlight,
                                       hot: zone.box.stats(in: value).hottest)
                     }
                     if let box = selection {
@@ -115,6 +116,8 @@ struct ThermalField: View {
 
 private struct RegionOutline: View {
     let zone: ThermalZone
+    let regions: [ThermalZone]
+    let phone: ThermalPhoneLabel?
     let size: CGSize
     let highlighted: Bool
     let hot: ThermalPoint
@@ -136,10 +139,50 @@ private struct RegionOutline: View {
             .overlay(Circle().stroke(tint, lineWidth: 1.5))
             .frame(width: 8, height: 8)
             .position(x: (CGFloat(hot.x) + 0.5) * dx, y: (CGFloat(hot.y) + 0.5) * dy)
-        Text(String(zone.number)).font(.system(size: 12, weight: .bold).monospacedDigit())
-            .foregroundColor(.black).padding(.horizontal, 5).frame(minWidth: 20, minHeight: 20)
-            .background(tint, in: RoundedRectangle(cornerRadius: 5))
-            .position(x: min(x + 10, size.width - 13), y: y >= 21 ? y - 10 : y + 10)
+        let tag = tagFrame(dx: dx, dy: dy)
+        HStack(spacing: 0) {
+            Text(String(zone.number)).font(.system(size: 12, weight: .bold).monospacedDigit())
+                .padding(.horizontal, 5).frame(minWidth: 20, minHeight: 20).fixedSize()
+            if let phone, tag.width >= 52 {
+                if phone.phones.isEmpty, phone.change != nil {
+                    Image(systemName: "clock").font(.system(size: 10, weight: .medium)).padding(.trailing, 3)
+                }
+                Text(phone.tag).font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle).padding(.trailing, 6)
+            }
+        }
+        .foregroundColor(.black).background(tint, in: RoundedRectangle(cornerRadius: 5))
+        .frame(width: tag.width, alignment: tag.minX < x - 5 ? .trailing : .leading)
+        .position(x: tag.midX, y: tag.midY)
+        .allowsHitTesting(false)
+    }
+
+    // Neighbouring phones often share a top edge. Split the available space
+    // between their centres so long model names don't cover the next number.
+    private func tagFrame(dx: CGFloat, dy: CGFloat) -> CGRect {
+        func top(_ box: Selection) -> CGFloat {
+            let y = CGFloat(box.y0) * dy
+            return y >= 21 ? y - 20 : y
+        }
+        func middle(_ box: Selection) -> CGFloat { CGFloat(box.x0 + box.x1 + 1) * dx / 2 }
+        let x = CGFloat(zone.box.x0) * dx, y = top(zone.box)
+        let center = middle(zone.box)
+        var left: CGFloat = 3, right = size.width - 3
+        if phone != nil {
+            for other in regions where other.id != zone.id && abs(top(other.box) - y) < 21 {
+                let peer = middle(other.box)
+                let split = (center + peer) / 2
+                if peer < center { left = max(left, split + 2) }
+                if peer > center { right = min(right, split - 2) }
+            }
+        }
+        let limit: CGFloat = phone == nil ? 20 : 180
+        let start = max(x, left), end = min(right, CGFloat(zone.box.x1 + 1) * dx)
+        if right - start < limit, end - left > right - start {
+            let width = min(limit, max(20, end - left))
+            return CGRect(x: end - width, y: y, width: width, height: 20)
+        }
+        return CGRect(x: min(start, right - 20), y: y, width: min(limit, max(20, right - start)), height: 20)
     }
 }
 

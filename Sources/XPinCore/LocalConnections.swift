@@ -81,6 +81,10 @@ public struct LocalConnections: Equatable, Sendable {
         return "USB · " + label(entry)
     }
 
+    public func isTesting(_ peer: WirelessPeer) -> Bool {
+        entries.contains { $0.peer.id == peer.id && $0.testing }
+    }
+
     private func label(_ entry: Entry) -> String {
         let name = client.other == .performance ? "性能" : "充电"
         return name + (entry.testing ? "测试中" : "已连接")

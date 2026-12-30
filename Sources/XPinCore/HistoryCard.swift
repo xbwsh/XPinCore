@@ -91,6 +91,7 @@ public struct HistoryCard: View {
 public struct ForgetDeviceButton: View {
     private let peer: WirelessPeer
     private let title: String
+    private let showsTitle: Bool
     private let blocked: Bool
     private let forget: () -> Void
     private let store = WirelessHistoryStore()
@@ -98,9 +99,11 @@ public struct ForgetDeviceButton: View {
     @CardState private var confirming = false
     @CardState private var denied = false
 
-    public init(_ peer: WirelessPeer, title: String? = nil, blocked: Bool = false, forget: @escaping () -> Void) {
+    public init(_ peer: WirelessPeer, title: String? = nil, blocked: Bool = false, showsTitle: Bool = false,
+                forget: @escaping () -> Void) {
         self.peer = peer
         self.title = title ?? peer.cardTitle
+        self.showsTitle = showsTitle
         self.blocked = blocked
         self.forget = forget
     }
@@ -115,7 +118,10 @@ public struct ForgetDeviceButton: View {
         Button {
             if check() { confirming = true }
         } label: {
-            Image(systemName: allowed ? "trash" : "lock.fill").frame(width: 20, height: 23)
+            HStack(spacing: 5) {
+                Image(systemName: allowed ? "trash" : "lock.fill").frame(width: 20, height: 23)
+                if showsTitle { Text("忘记设备") }
+            }
         }
         .buttonStyle(.plain).foregroundStyle(XPin.muted)
         .disabled(blocked || !allowed)
@@ -151,19 +157,21 @@ public struct LinkPicker: View {
     @Binding var method: LinkMethod
     let hasHDC: Bool
     let busy: Bool
+    let showsPlatform: Bool
     let changed: () -> Void
 
     public init(platform: Binding<DevicePlatform>, method: Binding<LinkMethod>, hasHDC: Bool,
-                busy: Bool, changed: @escaping () -> Void) {
+                busy: Bool, showsPlatform: Bool = true, changed: @escaping () -> Void) {
         _platform = platform
         _method = method
         self.hasHDC = hasHDC
         self.busy = busy
+        self.showsPlatform = showsPlatform
         self.changed = changed
     }
 
     public var body: some View {
-        platformPicker
+        if showsPlatform { platformPicker }
         Group {
             if platform == .android { methodPicker }
             else { harmonyHeader }
@@ -235,14 +243,16 @@ public struct FindDevicesButton: View {
 }
 
 public struct LinkMenuIcon: View {
+    public static let height: CGFloat = 24
+    public static let cornerRadius: CGFloat = 7
     let presented: Bool
     public init(presented: Bool) { self.presented = presented }
     public var body: some View {
         Image(systemName: "ellipsis")
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(presented ? XPin.brand : XPin.muted)
-            .frame(width: 26, height: 24)
-            .background(Color.primary.opacity(presented ? 0.11 : 0.05), in: RoundedRectangle(cornerRadius: 7))
+            .frame(width: 26, height: Self.height)
+            .background(Color.primary.opacity(presented ? 0.11 : 0.05), in: RoundedRectangle(cornerRadius: Self.cornerRadius))
             .contentShape(Rectangle())
     }
 }

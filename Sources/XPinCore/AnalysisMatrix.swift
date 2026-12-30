@@ -55,9 +55,16 @@ private extension AnalysisSummary {
             if available.contains(.power) {
                 number("平均功耗", "W", watts?.average, 2, "有效整机放电功耗读数的算术平均")
                 if available.contains(.fps) {
-                    number("每瓦帧率", "FPS/W", fpsPerWatt, 2, "选区平均帧率除以平均功耗，两项的实测点或连续采样段须有重叠")
+                    let basis = "仅使用同时测得帧率和功耗的采样点，先求和再相除"
+                    number("每瓦帧率", "FPS/W", fpsPerWatt, 2, efficiency == nil ?
+                            "选区平均帧率除以平均功耗，两项的实测点或连续采样段须有重叠" : basis)
+                    if let efficiency {
+                        number("每帧能耗", "mJ/帧", efficiency.millijoulesPerFrame, 2, basis)
+                    }
                 }
                 number("峰值功耗", "W", watts?.maximum)
+                number("累计耗电", "mWh", watts?.wattHours.map { $0 * 1_000 }, 2, "仅对相邻、连续的放电读数按实际时间积分")
+                seconds("有效功耗时长", watts?.measuredSeconds, "不跨剪辑、断线、缺测或电池未刷新区间")
             }
             if available.contains(.fps) {
                 number("最低帧率", "FPS", fps?.minimum)
@@ -67,6 +74,11 @@ private extension AnalysisSummary {
                 number("平均" + metric.rawValue, metric.unit, stats[metric]?.average, metric.precision)
             }
             if available.contains(.temperature) { number("最高电池温度", "℃", stats[.temperature]?.maximum, 1) }
+            for metric in [AnalysisMetric.gpuLoad, .gpuClock, .gpuTemperature, .appRSS, .batteryCurrent, .batteryVoltage]
+                where available.contains(metric) {
+                number("平均" + metric.rawValue, metric.unit, stats[metric]?.average, metric.precision)
+                number("峰值" + metric.rawValue, metric.unit, stats[metric]?.maximum, metric.precision)
+            }
             count(.fps)
             count(.power)
             if available.contains(.frameTime) {
