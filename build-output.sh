@@ -1,4 +1,13 @@
 # Sourced by both clients from their project root. Requires bash -euo pipefail.
+xpin_source_revision() {
+    local revision
+    revision=$(git rev-parse --verify HEAD 2>/dev/null) || { echo unknown; return; }
+    if [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
+        revision="$revision-dirty"
+    fi
+    printf '%s\n' "$revision"
+}
+
 xpin_prepare_dist() {
     if [[ -L dist.noindex || ( -e dist.noindex && ! -d dist.noindex ) ]]; then
         echo "dist.noindex 必须是本项目的真实目录" >&2

@@ -108,6 +108,7 @@ public enum UpdateService<Profile: UpdateConfiguration> {
     public static var repository: String { Profile.repository }
     public static var giteeRepository: String { Profile.giteeRepository }
     public static var updatePublicKeyBase64: String { Profile.updatePublicKeyBase64 }
+    public static var isDevelopment: Bool { VersionInfo.current.development }
 
     public static func appVersion() -> String {
         VersionInfo.current.appVersion
@@ -262,6 +263,10 @@ public enum UpdateService<Profile: UpdateConfiguration> {
 
     public static func checkForUpdates() async -> UpdateCheckResult {
         let current = appVersion()
+        if let reason = VersionInfo.current.updateBlockReason {
+            let skipped = UpdateChannelResult(version: nil, error: reason)
+            return UpdateCheckResult(currentVersion: current, gitee: skipped, github: skipped, release: nil)
+        }
         async let giteeFetch = fetchGiteeChannel()
         async let githubFetch = fetchGitHubChannel()
         let (gitee, github) = await (giteeFetch, githubFetch)
@@ -386,6 +391,8 @@ public enum UpdateService<Profile: UpdateConfiguration> {
             let digest: String?
         }
         let tag_name: String
+        let draft: Bool?
+        let prerelease: Bool?
         let body: String?
         let assets: [Asset]?
     }
@@ -395,6 +402,7 @@ public enum UpdateService<Profile: UpdateConfiguration> {
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
             throw UpdateError.invalidResponse
         }
+        guard payload.draft != true, payload.prerelease != true else { throw UpdateError.noRelease }
         let tag = payload.tag_name.trimmingCharacters(in: .whitespacesAndNewlines)
         let version = tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag
         guard version.range(of: #"^[0-9]+(\.[0-9]+){1,3}$"#, options: .regularExpression) != nil else {
@@ -465,8 +473,9 @@ public enum UpdateInstaller<Profile: UpdateConfiguration> {
         }
     }
 
-    /// Explains why in-place replacement isn't possible from the current location.
+    /// Only releases can accept an in-place update, even when given a local ZIP.
     public static func installBlockReason() -> String? {
+        if let reason = VersionInfo.current.updateBlockReason { return reason }
         let bundleURL = Bundle.main.bundleURL
         let path = bundleURL.path
         let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? Profile.application
@@ -492,6 +501,9 @@ public enum UpdateInstaller<Profile: UpdateConfiguration> {
 
     public static func prepare(_ release: UpdateRelease,
                         onStage: @escaping @MainActor @Sendable (Double?, String) -> Void) async throws -> PreparedUpdate {
+        if let reason = VersionInfo.current.updateBlockReason {
+            throw UpdateInstallError.installLocationBlocked(reason)
+        }
         guard release.supportsInAppUpdate else { throw UpdateInstallError.noArchive }
         let fileManager = FileManager.default
         let workDirectory = Profile.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -643,6 +655,9 @@ public enum UpdateInstaller<Profile: UpdateConfiguration> {
         let version = try await Task.detached(priority: .userInitiated) {
             try Profile.validate(appURL, version: expectedVersion)
         }.value
+        guard Bundle(url: appURL)?.object(forInfoDictionaryKey: "XPinBuildChannel") as? String == "release" else {
+            throw UpdateInstallError.installLocationBlocked("只能安装正式版更新包。")
+        }
         return (appURL, version)
     }
 

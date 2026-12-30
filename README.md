@@ -34,14 +34,36 @@ CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理�
 
 `ThermalSession` 管理每场测试选用的测温框和采集状态。性能、充电和独立上位机复用本机布局，可同时读取一台 InfiRay C200 Pro。首次启用时需允许相机访问。每帧保留完整温度矩阵和各框统计，分析时可以沿原有测试曲线回看热像。使用和验证方法见 [热像采集与回放](Integration/C200Pro/README.md)。
 
+## 开发分支与正式分支
+
+XPinCore、XPinPerfTest、XPinChargeTest 平时在 `dev` 上开发和验证。GitHub 和 Gitee 的默认分支保留为 `main`。只有明确要求正式发布时才把已验证的改动合入 `main`。用户通过 GitHub 或 Gitee 的正式 Release 更新，推送分支不会发布应用。
+
+将三个仓库放到同一父目录。首次使用或 `xpin.sh` 更新后，在 XPinCore 的 `dev` 分支运行 `./xpin.sh setup`。它将命令复制到本机的 `XPinCore/.git/xpin`，在三个仓库分别设置本地 Git 别名，不改动全局配置。此后可在任一仓库运行下列命令。
+
+| 命令 | 作用 |
+| --- | --- |
+| `git xpin status` | 查看三个分支、提交、未提交状态及本机应用的渠道和版本 |
+| `git xpin main` | 一起切到本地正式分支，已安装的应用保持不变 |
+| `git xpin dev` | 一起切回开发分支 |
+| `git xpin install` | 从三个本地 `dev` 工作区构建并安装性能版和充电版 |
+| `git xpin preview perf` / `git xpin preview charge` | 离线核验本地 `main` 标签对应的发布文件并打开 DMG，供临时试用 |
+| `git xpin sync` | 检查三个工作区和远端，只将已提交的 `dev` 同步到 `origin` 和 `gitee`，然后核对提交号 |
+
+切换不会拉取、合并、发布或自动暂存。待切换的仓库有未提交文件时先停止，出现中途失败会尝试恢复已切换的仓库。仅切换单个仓库时可用 `git switch dev` 或 `git switch main`，构建时请核对核心库兼容性。普通 `git push` 仍按仓库原有配置工作。双端同步不强推，网络中断后请核对远端并重试。
+
+临时试用需要对应客户端的 `dist/` 中有原版 DMG、ZIP、摘要与签名四个文件。先结束测试并退出同名应用，再从磁盘映像打开正式版。两个版本沿用同一应用标识和本机记录，请避免同时运行。试用后退出并弹出磁盘映像，再从「应用程序」打开开发版。
+
+正式构建、打包和发布检查客户端的 `main` 分支及干净工作区。核心库需要干净的正式标签，与 `VERSION` 一致。打包还会核对客户端和核心库提交号，发布标签必须指向当前客户端的 `main`。发布脚本不改动已安装的开发版。发布完成后运行 `git xpin dev` 回到日常开发。
+
 ## 本地开发
 
-运行 `./update-dev.sh` 依次构建并安装两款开发版。只更新一款时，在对应应用仓库运行 `./scripts/build-app.sh --dev`。两种方式均保留各自的 `dist/` 产物，通过 `install-dev.swift` 将校验过的应用同步到 `/Applications`。仅替换标识匹配的开发版。命令遇错停止，已成功安装的应用保留。运行中的应用不会被强制退出，结束测试后重新打开即可。无参数的正式版构建不会安装。需要先单独验证时用 `./scripts/build-app.sh --local-dev`，签名后的开发版保存在本项目的 `.build/Local.noindex/`，已安装的应用和发布产物保持不变。
+三个分支都在 `dev` 时运行 `./update-dev.sh` 依次构建并安装两款开发版。只更新一款时，在对应应用仓库运行 `./scripts/build-app.sh --sync-dev`。这两种方式均保留已有的 `dist/` 产物，通过 `install-dev.swift` 将校验过的应用同步到 `/Applications`。仅替换标识匹配的开发版。命令遇错停止，已成功安装的应用保留。运行中的应用不会被强制退出，结束测试后重新打开即可。无参数的正式版构建不会安装。需要先单独验证时用 `./scripts/build-app.sh --local-dev`，签名后的开发版保存在本项目的 `.build/Local.noindex/`，已安装的应用和发布产物保持不变。
 
 在「应用程序」中显示为 `XPin PerfTest.app` 和 `XPin ChargeTest.app`。首次安装前请退出旧版，安装器会迁移原来连写的文件名。如果新旧两份同时存在，安装器会保留两份并提示处理。更新 ZIP 内的目录、可执行文件和历史记录路径继续使用原名。独立热像上位机可用 `./Integration/C200Pro/build-host.sh --dev` 安装到 `/Applications/XPin Thermal.app`。
 
 同级放置 XPinCore、XPinPerfTest、XPinChargeTest 三个目录。应用的 scripts/build-app.sh 和 scripts/test.sh 通过 link.sh 使用独立的 SwiftPM 构建目录。Xcode 工程引用同级本地包。spm.sh 在混装旧版私有接口的 Command Line Tools 上使用工具链自带的公开接口，不修改系统文件。
 
+- 在公共库运行 `./Integration/branches.sh`，使用临时仓库验证分支往返、未提交保护、中途失败回退、双端同步和正式发布检查。
 - 在公共库运行 `./spm.sh test` 检查地址解析、锁冲突及冷启动。使用 `XPIN_TEST_LAUNCHD=1 ./spm.sh test` 可在 macOS 图形登录会话中额外验证临时模拟服务的启动和清理，不访问手机。
 - 运行 bash Integration/lan.sh，在本机以两个独立进程通过真实 Bonjour 测试随机标识的并发采集、独占保护、心跳与停止释放。需要本地网络权限，不访问手机。
 - 运行 ./Integration/test.sh。两个独立进程分别链接对应应用的连接代码，以模拟 ADB 和 HDC 轮流验证退出隔离。不会连接手机。
