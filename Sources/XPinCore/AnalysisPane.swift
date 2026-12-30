@@ -89,7 +89,7 @@ public struct AnalysisPane: View {
             VStack(spacing: 6) {
                 Text("勾选左侧的一条或多条记录，或将文件拖到这里。")
                 Text(workspace.kind == .performance
-                     ? "支持 XPin、性能狗 Excel 和带时间列的逐帧 CSV"
+                     ? "支持 XPin Excel 和带时间列的逐帧 CSV"
                      : "支持电量 CSV、POWER-Z 明细和带时间列的 Excel")
             }.foregroundStyle(XPin.muted).multilineTextAlignment(.center)
             Button { workspace.chooseFiles() } label: {

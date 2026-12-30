@@ -30,93 +30,19 @@ private func parse(_ raw: String, kind: AnalysisKind = .charging) throws -> Anal
     #expect(Set(PerformanceReport.metrics.map(PerformanceReport.header)).count == PerformanceReport.metrics.count)
 }
 
-@Test func performanceHardwareColumnsRespectPrimaryBatteryChannel() throws {
-    let run = try parse("""
-        Data_v4
-        Num,time,FPS,GUsage[%],GTemp[℃],Current[mA],Power[mW],Voltage[mV],Current1[mA],Voltage1[mV]
-        1,0,60,0,32,-500,2000,4000,600,3900
-        2,1000,58,68,42,,2500,,650,3900
-        3,2000,59,,,-1,,4100,700,3900
-        """, kind: .performance)
-    #expect(run.traces[.gpuLoad]?.map(\.value) == [0, 68])
-    #expect(run.traces[.gpuTemperature]?.map(\.value) == [32, 42])
-    #expect(run.traces[.batteryCurrent]?.map(\.value) == [500])
-    #expect(run.traces[.batteryVoltage]?.map(\.value) == [4])
-    #expect(run.traces[.power]?.map(\.value) == [2, 2.5])
+@Test func performanceRejectsLegacySampleTables() {
+    #expect(throws: AnalysisError.self) {
+        try parse("Data_v4\ntime,FPS,Power[mW]\n0,60,3000", kind: .performance)
+    }
 }
 
-@Test func tableReadsRealTimesAndDoesNotAverageLow() throws {
-    let run = try parse("""
-        Date,Game,,,,,XPinPerfTest
-        DeviceInfo
-        Device Name,Device Type,OS
-        "Test, Device",Code,Android
-        Stat
-        Avg(FPS),1%Low(FPS)
-        55,31
-        Data_v4
-        Num,time,FPS,Power[mW],1%Low(FPS),AppCPU[%],Notes
-        1,0,60,2500,55,0,双电芯 ×2
-        2,1000,50,,44,5,
-        3,3000,0,0,31,,
-        Summary
-        avg,,99,99,,,
-        1,4000,99,99,,,
-        """, kind: .performance)
-    #expect(run.title == "Test, Device")
-    #expect(run.traces[.fps]?.map(\.time) == [0,1,3])
-    #expect(run.traces[.power]?.map(\.value) == [2.5,0])
-    #expect(run.traces[.fps]?.last?.link == .gap)
-    let all = AnalysisSummary(run)
-    #expect(all.low == 31 && all.lowSource == .reported)
-    let part = AnalysisSummary(run, range: 0...1)
-    #expect(part.low == nil)
-    #expect(part.stats[.fps]?.average == 55)
-    #expect(part.stats[.fps]?.deviation == 5)
-    #expect(part.fpsPerWatt == 22)
-    #expect(all.stats[.appCPU]?.minimum == 0)
-    #expect(all.stats[.cpu] == nil)
-    #expect(AnalysisSummary(run, range: 3...3).fpsPerWatt == nil)
-    #expect(run.traces[.power]?.count == 2)
-}
-
-@Test func totalAndAppCPUHaveIndependentColumnsAndLabels() throws {
-    let system = try parse("time,TotalCPU[%]\n0,0\n1000,28.5%", kind: .performance)
-    #expect(system.traces[.cpu]?.map(\.value) == [0, 28.5])
-    #expect(system.traces[.appCPU] == nil)
-    let app = try parse("time,应用 CPU[%]\n0,5\n1000,0", kind: .performance)
-    #expect(app.traces[.appCPU]?.map(\.value) == [5, 0])
-    #expect(app.traces[.cpu] == nil)
-    let both = try parse("""
-        Data_v4
-        Num,time,AppCPU[%],BTemp[℃],整机 CPU[%],Notes
-        1,0,4,30,20,
-        2,1000,,31,21,剪辑接点
-        3,2000,0,32,,
-        5,3000,8,33,22,
-        """, kind: .performance)
-    #expect(both.traces[.cpu]?.map(\.value) == [20, 21, 22])
-    #expect(both.traces[.appCPU]?.map(\.value) == [4, 0, 8])
-    #expect(both.traces[.temperature]?.map(\.value) == [30, 31, 32, 33])
-    #expect(both.traces[.temperature]?.map(\.link) == [.gap, .gap, .continuous, .gap])
-    #expect(AnalysisSummary(both).stats[.cpu]?.average == 21)
-    #expect(AnalysisSummary(both).stats[.appCPU]?.average == 4)
+@Test func cpuLabelsAreDistinct() {
     #expect(AnalysisMetric.cpu.rawValue == "整机 CPU")
     #expect(AnalysisMetric.appCPU.rawValue == "应用 CPU")
     #expect(AnalysisKind.performance.metrics.contains(.appCPU))
 }
 
 @Test func efficiencyRequiresAnObservedOverlapInsideTheSelection() throws {
-    let separated = try parse("""
-        time,FPS,Power[W]
-        0,60,
-        1000,60,
-        50000,,4
-        51000,,4
-        100000,60,
-        101000,60,
-        """, kind: .performance)
-    #expect(AnalysisSummary(separated).fpsPerWatt == nil)
     func ratio(_ fps: AnalysisTrace, _ power: AnalysisTrace, _ range: ClosedRange<Double>? = nil) throws -> Double? {
         let run = try AnalysisRun(kind: .performance, title: "A", detail: "", duration: 10, traces: [fps, power])
         return AnalysisSummary(run, range: range).fpsPerWatt
@@ -141,18 +67,6 @@ private func parse(_ raw: String, kind: AnalysisKind = .charging) throws -> Anal
     shifted.append(4, at: 0.75)
     shifted.append(4, at: 1.25)
     #expect(try ratio(fps, shifted) == 15)
-}
-
-@Test func projectionBatchesKeepFractionalTimeAndZeros() throws {
-    var csv = "number;time;FPS;Power[W];1%Low(FPS)\r\n"
-    for i in 0...599 { csv += "\(i + 1);\(Double(i)*1001.5);60;1.25;\r\n" }
-    csv += "601;601000;%;--;50\r\n"
-    let run = try parse(csv, kind: .performance)
-    #expect(run.traces[.fps]?.count == 600)
-    #expect(run.traces[.power]?.count == 600)
-    #expect(run.traces[.power]?.last?.value == 1.25)
-    #expect(run.traces[.fps]?.last?.time == 599.8985)
-    #expect(AnalysisSummary(run).low == nil)
 }
 
 @Test func framesOnlyAndExactIntervals() throws {

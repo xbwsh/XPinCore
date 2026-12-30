@@ -24,7 +24,7 @@ CaptureBackground 管理测试期间的窗口隐藏、菜单栏和退出清理�
 
 `AnalysisWorkspace` 管理只读记录快照、可取消的导入队列、多设备选择与用时区间。应用将各自的原始记录转换为 `AnalysisRun`，核心库不访问应用的历史数据库，也不启动采集。旧客户端可以继续使用双标签侧栏。
 
-`AnalysisImport` 读取 CSV、TSV 和 XLSX。工作簿通过系统 unzip 读取指定 XML 成员，按行解析。Data_v4 解析函数在系统 JavaScriptCore 中运行，工作簿内容只作为输入数据。兼容 XPin 旧单表、分页逐帧表、性能狗报表、旧版电量和 POWER-Z 明细。无需 Excel、Node.js 或服务器。
+`AnalysisImport` 读取 CSV、TSV 和 XLSX。工作簿通过系统 unzip 读取指定 XML 成员，按行解析。支持 XPin 精简版和详细版性能报告、逐帧 CSV、旧版电量和 POWER-Z 明细。无需 Excel、Node.js 或服务器。
 
 `AnalysisSummary` 使用真实时间戳和选区内的原始样本，图表为性能而精简的点集不参与统计。空缺和实测零分别处理。整机放电与 USB 输入分开，独立测试不会拼接。运行 `./spm.sh test` 可验证时间跳变、采样段、百分比格式、逐帧 Low、充电节点、功率积分与导入取消。两款客户端的 `./scripts/test.sh` 还会验证本地记录和导出回读。
 
